@@ -1,0 +1,1269 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>仁王3 绘卷洗词条模拟器与路径规划器</title>
+<style>
+  :root {
+    --bg: #111317;
+    --panel: #191d24;
+    --panel-2: #20252e;
+    --border: #2e3644;
+    --text: #e6eaf0;
+    --muted: #98a2b3;
+    --gold: #d9b066;
+    --gold-dim: rgba(217, 176, 102, 0.16);
+    --green: #4fb384;
+    --green-dim: rgba(79, 179, 132, 0.15);
+    --red: #e06c75;
+    --red-dim: rgba(224, 108, 117, 0.14);
+    --blue: #6aa9e9;
+    --blue-dim: rgba(106, 169, 233, 0.14);
+    --purple: #b88ce8;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  header {
+    background: linear-gradient(135deg, #1a1714 0%, #171c26 100%);
+    border-bottom: 1px solid var(--border);
+    padding: 14px 22px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  header h1 {
+    margin: 0;
+    font-size: 19px;
+    color: var(--gold);
+    letter-spacing: 0.5px;
+  }
+  header .sub {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    border: 1px solid transparent;
+    white-space: nowrap;
+  }
+  .badge-gold { color: var(--gold); background: var(--gold-dim); border-color: rgba(217,176,102,0.35); }
+  .badge-green { color: var(--green); background: var(--green-dim); border-color: rgba(79,179,132,0.35); }
+  .badge-red { color: var(--red); background: var(--red-dim); border-color: rgba(224,108,117,0.35); }
+  .badge-blue { color: var(--blue); background: var(--blue-dim); border-color: rgba(106,169,233,0.35); }
+  .badge-purple { color: var(--purple); background: rgba(184,140,232,0.14); border-color: rgba(184,140,232,0.35); }
+  .badge-gray { color: var(--muted); background: rgba(255,255,255,0.05); border-color: var(--border); }
+
+  main { max-width: 1280px; margin: 0 auto; padding: 16px 20px 40px; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px 16px;
+    margin-bottom: 14px;
+  }
+  .card h2 {
+    margin: 0 0 10px;
+    font-size: 15px;
+    color: var(--gold);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .card h3 {
+    margin: 12px 0 8px;
+    font-size: 13px;
+    color: var(--text);
+  }
+  .form-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+    align-items: end;
+  }
+  label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  input, select, textarea {
+    background: var(--panel-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 7px 9px;
+    font-size: 13px;
+    font-family: inherit;
+    outline: none;
+  }
+  input:focus, select:focus, textarea:focus { border-color: var(--gold); }
+  button {
+    background: var(--panel-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 7px 14px;
+    font-size: 13px;
+    font-family: inherit;
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s;
+  }
+  button:hover:not(:disabled) { border-color: var(--gold); background: #262c37; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.primary {
+    background: linear-gradient(135deg, #b88b3d, #d9b066);
+    color: #14120e;
+    border: none;
+    font-weight: 700;
+  }
+  button.primary:hover:not(:disabled) { filter: brightness(1.08); }
+  button.small { padding: 4px 10px; font-size: 12px; }
+  button.active { border-color: var(--gold); background: var(--gold-dim); color: var(--gold); }
+
+  .tabs {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 14px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 8px;
+    flex-wrap: wrap;
+  }
+  .tab-btn {
+    padding: 7px 16px;
+    border-radius: 6px;
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--muted);
+    font-weight: 600;
+  }
+  .tab-btn.active {
+    background: var(--gold-dim);
+    border-color: rgba(217,176,102,0.4);
+    color: var(--gold);
+  }
+  .hidden { display: none !important; }
+
+  .two-col {
+    display: grid;
+    grid-template-columns: 1fr 1.15fr;
+    gap: 14px;
+  }
+  @media (max-width: 920px) { .two-col { grid-template-columns: 1fr; } }
+
+  .slot-list { display: flex; flex-direction: column; gap: 7px; }
+  .slot-row {
+    display: grid;
+    grid-template-columns: 32px 1fr auto auto;
+    align-items: center;
+    gap: 10px;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+  }
+  .slot-row.star { border-color: rgba(217,176,102,0.55); background: rgba(217,176,102,0.06); }
+  .slot-row.grace { border-color: rgba(184,140,232,0.45); background: rgba(184,140,232,0.06); }
+  .slot-num {
+    width: 26px; height: 26px; border-radius: 6px;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(255,255,255,0.06); font-weight: 700; font-size: 12px; color: var(--muted);
+  }
+  .slot-name { font-weight: 600; font-size: 13px; }
+  .slot-meta { font-size: 11px; color: var(--muted); }
+  .slot-val { font-family: ui-monospace, Consolas, monospace; font-size: 12px; text-align: right; }
+
+  .choice-card {
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    margin-bottom: 8px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .choice-card:hover { border-color: var(--gold); }
+  .choice-card.star { border-color: rgba(217,176,102,0.6); background: rgba(217,176,102,0.07); }
+
+  .kv-strip {
+    display: flex; flex-wrap: wrap; gap: 10px 16px;
+    font-size: 12px; color: var(--muted); margin-bottom: 10px;
+    padding: 8px 10px; background: var(--panel-2); border-radius: 6px;
+  }
+  .kv-strip b { color: var(--text); }
+
+  .timeline {
+    display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+    margin-bottom: 10px;
+  }
+  .crumb {
+    padding: 4px 10px; border-radius: 999px; font-size: 12px;
+    background: var(--panel-2); border: 1px solid var(--border); color: var(--muted); cursor: pointer;
+  }
+  .crumb.active { border-color: var(--gold); color: var(--gold); background: var(--gold-dim); }
+
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td {
+    text-align: left;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  th { color: var(--muted); font-weight: 600; background: var(--panel-2); position: sticky; top: 0; }
+  tr.star-row td:first-child { color: var(--gold); font-weight: 700; }
+  .table-wrap { max-height: 360px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+
+  .chip-grid { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+  .chip {
+    padding: 4px 10px; border-radius: 999px; font-size: 12px;
+    border: 1px solid var(--border); background: var(--panel-2); color: var(--text); cursor: pointer;
+  }
+  .chip.selected { border-color: var(--gold); background: var(--gold-dim); color: var(--gold); font-weight: 600; }
+  .chip.star-chip { border-color: rgba(217,176,102,0.4); }
+
+  .target-pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    background: var(--gold-dim); border: 1px solid rgba(217,176,102,0.45);
+    color: var(--gold); border-radius: 999px; padding: 3px 10px; font-size: 12px;
+  }
+  .target-pill input { width: 52px; padding: 1px 4px; font-size: 11px; }
+  .target-pill .rm { cursor: pointer; color: var(--red); font-weight: 700; }
+
+  .notice {
+    padding: 8px 12px; border-radius: 6px; font-size: 12px; margin: 8px 0;
+  }
+  .notice.info { background: var(--blue-dim); border: 1px solid rgba(106,169,233,0.35); color: #cde2f7; }
+  .notice.warn { background: var(--gold-dim); border: 1px solid rgba(217,176,102,0.4); color: #f1d9a4; }
+  .notice.err { background: var(--red-dim); border: 1px solid rgba(224,108,117,0.4); color: #f3bcc1; }
+  .notice.ok { background: var(--green-dim); border: 1px solid rgba(79,179,132,0.4); color: #b7ebd1; }
+
+  details summary { cursor: pointer; color: var(--muted); font-size: 12px; padding: 4px 0; }
+  details summary:hover { color: var(--gold); }
+  code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; background: rgba(255,255,255,0.06); padding: 1px 5px; border-radius: 4px; }
+  .mono { font-family: ui-monospace, Consolas, monospace; }
+  .row-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>仁王3 绘卷洗词条模拟器</h1>
+    <div class="sub">基于本地游戏数据表 (archive_03 / archive_17) 的 100% 确定性推演 · 交互模拟 / 词条池扫描 / 洗练顺序规划</div>
+  </div>
+  <div id="statusBadges">
+    <span class="badge badge-gray">正在连接本地服务...</span>
+  </div>
+</header>
+
+<main>
+  <!-- Config -->
+  <section class="card">
+    <h2>绘卷参数设置</h2>
+    <div class="form-grid">
+      <label>绘卷 Seed（十进制或 0x 十六进制）
+        <input id="cfgSeed" value="42" placeholder="如 42 或 0x1A2B3C">
+      </label>
+      <label>绘卷类型
+        <select id="cfgItem">
+          <option value="54563">百境百怪绘卷·战界 (0xD523)</option>
+          <option value="56706">百境百怪绘卷·仁王 (0xDD82)</option>
+          <option value="58884">百境百怪绘卷·顿悟 (0xE604)</option>
+          <option value="20845">百境百怪绘卷·将军 (0x516D)</option>
+          <option value="7810">百境百怪绘卷 (0x1E82)</option>
+        </select>
+      </label>
+      <label>战界深度
+        <select id="cfgDepthMode">
+          <option value="extra">深层 (&gt;20, mask=4)</option>
+          <option value="normal">普通 (≤20, mask=2)</option>
+        </select>
+      </label>
+      <label>稀有度
+        <select id="cfgRarity">
+          <option value="5" selected>R5 神宝</option>
+          <option value="4">R4 神器</option>
+          <option value="3">R3 大名物</option>
+        </select>
+      </label>
+      <label>等级 (1~200)
+        <input id="cfgLevel" type="number" min="1" max="200" value="200">
+      </label>
+      <label>修订版 (Revision)
+        <select id="cfgRev">
+          <option value="2" selected>Rev 2 (DLC2/扩展)</option>
+          <option value="1">Rev 1 (原版)</option>
+        </select>
+      </label>
+      <label>初始状态
+        <select id="cfgStage">
+          <option value="finalized" selected>首通揭秘后（推荐）</option>
+          <option value="stage_one">刚掉落初始态</option>
+        </select>
+      </label>
+      <div>
+        <button class="primary" style="width:100%" onclick="initScroll()">生成 / 载入绘卷</button>
+      </div>
+    </div>
+
+    <div style="margin-top:12px;border-top:1px solid var(--border);padding-top:10px">
+      <div class="row-actions" style="justify-content:space-between;margin-bottom:6px">
+        <div class="row-actions">
+          <b style="color:var(--gold);font-size:13px">从本机存档直接读取绘卷</b>
+          <span class="badge badge-green">纯只读 · 不修改存档</span>
+        </div>
+        <div class="row-actions">
+          <button class="small primary" onclick="scanLocalSaves()">自动扫描本机存档</button>
+          <label class="small" style="display:inline-flex;flex-direction:row;align-items:center;gap:6px;padding:4px 10px;border:1px solid var(--border);border-radius:6px;background:var(--panel-2);color:var(--text);cursor:pointer">
+            选择 SAVEDATA.BIN
+            <input id="saveFileInput" type="file" accept=".bin,.BIN" style="display:none" onchange="loadSaveFromFile(this)">
+          </label>
+        </div>
+      </div>
+
+      <div id="saveSelectRow" class="row-actions hidden" style="margin-bottom:8px">
+        <select id="saveSlotSelect" style="flex:1;min-width:260px"></select>
+        <button class="small" onclick="loadScrollsFromSelectedSave()">读取该槽位绘卷</button>
+      </div>
+      <div id="saveStatus"></div>
+      <div id="saveFilterRow" class="row-actions hidden" style="margin:6px 0">
+        <input id="saveScrollFilter" placeholder="搜索词条名 / Seed / 类型..." oninput="renderSaveScrollTable()" style="width:240px">
+        <span id="saveScrollCount" style="font-size:12px;color:var(--muted)"></span>
+      </div>
+      <div id="saveScrollTableWrap" class="table-wrap hidden" style="max-height:260px">
+        <table>
+          <thead><tr><th>槽位</th><th>绘卷 / 稀有度</th><th>Seed</th><th>Counter / Pity / 次数</th><th>词条列表</th><th>操作</th></tr></thead>
+          <tbody id="saveScrollTableBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <details style="margin-top:8px">
+      <summary>高级：手动粘贴 232 字节 Record Hex</summary>
+      <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap">
+        <textarea id="cfgRecordHex" rows="2" style="flex:1;min-width:260px" placeholder="粘贴 464 位十六进制 Record 字符串..."></textarea>
+        <button onclick="initFromHex()">从 Hex 载入</button>
+      </div>
+    </details>
+    <div id="globalMsg"></div>
+  </section>
+
+  <!-- Tabs -->
+  <div class="tabs">
+    <button class="tab-btn active" data-tab="sim" onclick="switchTab('sim')">1. 交互式洗词条模拟</button>
+    <button class="tab-btn" data-tab="plan" onclick="switchTab('plan')">2. 词条池扫描 & 洗练顺序规划</button>
+    <button class="tab-btn" data-tab="info" onclick="switchTab('info')">3. 机制验证 & 数据校验</button>
+  </div>
+
+  <!-- Tab 1: Interactive Simulator -->
+  <section id="tab-sim">
+    <div class="card">
+      <div class="row-actions" style="justify-content:space-between;margin-bottom:6px">
+        <h2 style="margin:0">时间线（点击可回退分叉测试）</h2>
+        <div class="row-actions">
+          <label style="flex-direction:row;align-items:center;gap:6px">
+            手动 Counter:
+            <input id="manualCounter" type="number" min="0" max="65535" style="width:74px;padding:3px 6px">
+          </label>
+          <label style="flex-direction:row;align-items:center;gap:6px">
+            添画 Pity:
+            <input id="manualPity" type="number" min="0" max="255" style="width:60px;padding:3px 6px">
+          </label>
+          <button class="small" onclick="applyManualMeta()">应用状态</button>
+        </div>
+      </div>
+      <div id="timeline" class="timeline"></div>
+    </div>
+
+    <div class="two-col">
+      <div class="card">
+        <h2>当前绘卷状态</h2>
+        <div id="scrollMeta" class="kv-strip"></div>
+        <div id="slotList" class="slot-list"></div>
+        <div id="ftBox" style="margin-top:10px"></div>
+      </div>
+
+      <div class="card">
+        <h2>本轮通关结算（确定性预览）</h2>
+        <div id="roundMeta" class="kv-strip"></div>
+        <div id="paintingBox"></div>
+        <h3>请选择本轮操作（无论是否替换，Counter 都会 +1）：</h3>
+        <div id="choiceList"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Tab 2: Scanner & Planner -->
+  <section id="tab-plan" class="hidden">
+    <div class="card">
+      <h2>目标词条洗练顺序规划器</h2>
+      <div class="notice info">
+        提示：仁王3中每个星号词条（深奥/精髓并存）在数据表里都有 A/B 两个同名 ID。点击下方快捷标签或搜索添加后，规划器默认按<b>同名词条组</b>匹配任意一种，并自动规避与固定词条（槽位1）或彼此之间的互斥冲突。
+      </div>
+      <h3>快捷选择星号词条（20个 ID / 10组）</h3>
+      <div id="starChips" class="chip-grid"></div>
+
+      <h3>搜索添加任意可洗词条</h3>
+      <div class="row-actions">
+        <input id="effectSearch" placeholder="输入关键词搜索，如 深奥 / 攻击 / 精力 / 敏捷..." style="flex:1;min-width:220px" oninput="renderEffectDropdown()">
+        <select id="effectSelect" style="min-width:240px"></select>
+        <button onclick="addSelectedEffect()">添加目标</button>
+      </div>
+
+      <h3>已选目标词条（可设置最低分位 %）</h3>
+      <div id="selectedTargets" class="chip-grid" style="min-height:28px"></div>
+
+      <h3>槽位保护设置（规划时不洗掉以下词条）</h3>
+      <div style="background:var(--panel-2);border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin-bottom:10px">
+        <div class="row-actions" style="gap:16px;margin-bottom:8px">
+          <label style="flex-direction:row;align-items:center;gap:6px;color:var(--text);cursor:pointer">
+            <input id="planLockSlot2" type="checkbox" style="width:auto" onchange="syncSlot2Checkbox()">
+            <span id="planLockSlot2Label">锁定槽位 2（保留三界六道指引 / 二号位）</span>
+          </label>
+          <label style="flex-direction:row;align-items:center;gap:6px;color:var(--text);cursor:pointer">
+            <input id="planLockGrace" type="checkbox" checked style="width:auto" onchange="renderPlanLockChips()">
+            <span id="planLockGraceLabel">锁定恩宠槽（添画后自动随恩宠顺延，不误锁新添画槽位）</span>
+          </label>
+        </div>
+        <div style="font-size:11px;color:var(--muted);margin-bottom:6px">也可点击下方槽位标签额外锁定其他词条（槽位1为游戏原生固定；恩宠槽随添画动态跟踪）：</div>
+        <div id="planLockChips" class="chip-grid" style="margin:0"></div>
+      </div>
+
+      <div class="form-grid" style="margin-top:10px">
+        <label>最大搜索轮数 (1~25)
+          <input id="planMaxRounds" type="number" min="1" max="25" value="12">
+        </label>
+        <label>Beam 宽度 (50~1500)
+          <input id="planBeam" type="number" min="50" max="1500" value="350">
+        </label>
+        <label style="flex-direction:row;align-items:center;gap:6px;padding-bottom:8px">
+          <input id="planLockMatched" type="checkbox" checked style="width:auto">
+          锁定已命中目标槽位（除非出更高分位）
+        </label>
+        <div>
+          <button class="primary" style="width:100%" id="btnPlan" onclick="runPlan()">规划最短洗练顺序</button>
+        </div>
+      </div>
+      <div id="planResult" style="margin-top:12px"></div>
+    </div>
+
+    <div class="card">
+      <div class="row-actions" style="justify-content:space-between">
+        <h2 style="margin:0">未来 N 轮可达词条池扫描</h2>
+        <div class="row-actions">
+          <label style="flex-direction:row;align-items:center;gap:6px">
+            深度 (轮):
+            <select id="scanDepth">
+              <option value="1">1 轮</option>
+              <option value="2">2 轮</option>
+              <option value="3" selected>3 轮</option>
+              <option value="4">4 轮</option>
+              <option value="5">5 轮</option>
+            </select>
+          </label>
+          <button class="primary" id="btnScan" onclick="runScan()">开始扫描</button>
+        </div>
+      </div>
+      <div id="scanSummary" style="margin-top:8px"></div>
+      <div id="scanFilterRow" class="row-actions hidden" style="margin:8px 0">
+        <input id="scanFilterText" placeholder="过滤词条名..." oninput="renderScanTable()" style="width:200px">
+        <label style="flex-direction:row;align-items:center;gap:5px">
+          <input id="scanStarOnly" type="checkbox" onchange="renderScanTable()" style="width:auto"> 仅星号词条
+        </label>
+      </div>
+      <div id="scanTableWrap" class="table-wrap hidden">
+        <table>
+          <thead><tr><th>星</th><th>词条名 (ID)</th><th>最早轮次</th><th>来源</th><th>最佳分位 / 数值</th><th>最短洗出路径</th></tr></thead>
+          <tbody id="scanTableBody"></tbody>
+        </table>
+      </div>
+      <details id="theoPoolWrap" class="hidden" style="margin-top:10px">
+        <summary id="theoPoolSummary">查看本绘卷理论全合法洗练词条池</summary>
+        <div class="table-wrap" style="margin-top:6px">
+          <table>
+            <thead><tr><th>星</th><th>词条名 (ID)</th><th>分类</th><th>权重</th><th>基础占比</th><th>与固定词条冲突</th></tr></thead>
+            <tbody id="theoPoolBody"></tbody>
+          </table>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <!-- Tab 3: Mechanics & Verification -->
+  <section id="tab-info" class="hidden">
+    <div class="card">
+      <h2>已验证的仁王3绘卷洗词条机制</h2>
+      <ul style="color:var(--text);line-height:1.8;padding-left:20px">
+        <li><b>100% 确定性伪随机（不是真随机）：</b>使用 32 位 LCG <code>state = (state * 69069 + 1) mod 2³²</code>，<code>high_word = state >> 16</code>。</li>
+        <li><b>和仁王2的关键差异：</b>仁王3<b>没有</b>每张绘卷绑定的小型隐藏词条池。每次洗词条都从<b>完整的合法绘卷词条池</b>（<code>ord 901</code> 中 110 行，排除 9 个战界初生特殊词条后共约 101 个，包含全部 20 个星号词条）按权重抽取，再剔除 <code>old</code>（本槽旧词条）、<code>prior_groups</code>（其他槽位 + 本轮前面已生成的候选词条）和分类容量上限。</li>
+        <li><b>核心种子公式 (<code>0x24FF688</code>)：</b><br>
+          <code>state = low32(d + c + rarity * c * (d >> 16) + 7 * (slot << 16) + sum(raw_id * min(roll, 100)))</code><br>
+          初始化后先丢弃 <code>(slot + c) &amp; 31</code> 次 <code>high_word()</code>，若替换现有槽位且分类池非空则再消耗 1 次分类抽取，然后按权重抽词条并用 <code>2 × index(46)</code> 计算分位值。</li>
+        <li><b>关键操作规律：</b><b>每次通关 <code>Counter (record+0x0C)</code> 都会 +1，即使选择「不替换词条」。</b>替换不同槽位会改变 <code>sum(raw_id * roll)</code> 和互斥组，从而进入完全不同的后续分支树。</li>
+        <li><b>添画（额外词条槽）：</b>独立由 <code>~(seed &amp; 0x0FFFFFFF)</code> 和 <code>pity (record+0x32)</code> 决定，阈值依次为 <code>29.99% / 45.00% / 59.99% / 75.00% / 90.00% / 100.00%</code>。触发时使用<b>本轮选择之后</b>的新槽位和 <code>c+1</code> 在非揭秘权重列 (<code>59/61</code>) 下抽取，插入恩宠前。</li>
+        <li><b>画龙点睛（R4→R5）：</b>独立由 <code>+(seed &amp; 0x0FFFFFFF)</code> 和 ID=1 占位槽位的 <code>roll</code> 保底值决定，阈值依次为 <code>19.99%..89.99%</code>，上限 <code>90.00%</code>。成功后替换 ID=1 为恩宠；升至 R5 时通过 <code>0x250008C</code> 把现有非恩宠词条分位重新按 <code>[90, 100]</code> 取最大值升级。</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h2>本地游戏数据表 SHA-256 校验状态</h2>
+      <div id="tableCheckList" class="table-wrap"></div>
+    </div>
+  </section>
+</main>
+
+<script>
+let META = null;
+let HISTORY = []; // [{label, state, prediction}]
+let HIST_IDX = -1;
+let SELECTED_TARGETS = []; // [{name, effect_ids, min_roll, star}]
+let LOCKED_SLOTS = new Set(); // user-locked 0-based non-grace slot indices
+let LAST_LOCK_SCROLL_KEY = null;
+let LAST_SCAN = null;
+let LAST_PLAN = null;
+
+const $ = (id) => document.getElementById(id);
+const currentEntry = () => HISTORY[HIST_IDX] || null;
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function showMsg(text, kind = "info") {
+  const box = $("globalMsg");
+  box.innerHTML = text ? `<div class="notice ${kind}">${esc(text)}</div>` : "";
+}
+
+async function api(url, method = "GET", body = null) {
+  const opts = { method, headers: {} };
+  if (body !== null) {
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const resp = await fetch(url, opts);
+  const data = await resp.json();
+  if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+  return data;
+}
+
+function switchTab(name) {
+  document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+  ["sim", "plan", "info"].forEach((t) => $(`tab-${t}`).classList.toggle("hidden", t !== name));
+}
+
+async function loadMeta() {
+  try {
+    META = await api("/api/meta");
+    const ok = META.exact_tables_match;
+    const hasSlotLock = Array.isArray(META.capabilities) && META.capabilities.includes("slot_lock");
+    $("statusBadges").innerHTML = `
+      <span class="badge ${ok ? 'badge-green' : 'badge-gold'}">表校验 ${META.tables_matched}/${META.tables_total}</span>
+      <span class="badge badge-blue">可洗词条 ${META.effect_catalog.length} 组</span>
+      ${hasSlotLock ? '<span class="badge badge-green">锁定保护已就绪</span>' : '<span class="badge badge-red">后端版本过旧</span>'}
+    `;
+    renderStarChips();
+    renderEffectDropdown();
+    renderTableChecks();
+    await initScroll();
+    if (!hasSlotLock) {
+      showMsg("检测到当前连接的是旧版后台进程（不支持槽位锁定/动态恩宠保护）！请关闭所有已打开的模拟器黑框窗口，然后重新双击 启动模拟器.bat。", "err");
+    }
+  } catch (e) {
+    $("statusBadges").innerHTML = `<span class="badge badge-red">加载失败</span>`;
+    showMsg("无法加载本地数据: " + e.message, "err");
+  }
+}
+
+function renderTableChecks() {
+  const rows = Object.entries(META.table_checks).map(([k, v]) => `
+    <tr>
+      <td class="mono">${esc(k)}</td>
+      <td class="mono">${esc(v.ordinal)}</td>
+      <td>${esc(v.rows)}</td>
+      <td>${v.match ? '<span class="badge badge-green">匹配</span>' : '<span class="badge badge-red">不匹配</span>'}</td>
+      <td class="mono" style="font-size:11px;color:var(--muted)">${esc(v.sha256.slice(0, 20))}...</td>
+    </tr>
+  `).join("");
+  $("tableCheckList").innerHTML = `<table><thead><tr><th>表名</th><th>Ordinal</th><th>行数</th><th>SHA-256 校验</th><th>摘要前缀</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+function renderStarChips() {
+  $("starChips").innerHTML = META.star_families.map((c) => {
+    const sel = SELECTED_TARGETS.some((t) => t.name === c.name);
+    return `<button class="chip star-chip ${sel ? 'selected' : ''}" onclick="toggleTargetByName('${esc(c.name)}')">★ ${esc(c.name)}</button>`;
+  }).join("");
+}
+
+function renderEffectDropdown() {
+  const q = $("effectSearch").value.trim().toLowerCase();
+  const list = META.effect_catalog.filter((c) => !q || c.name.toLowerCase().includes(q) || c.effect_hexes.some((h) => h.toLowerCase().includes(q)));
+  $("effectSelect").innerHTML = list.map((c) =>
+    `<option value="${esc(c.name)}">${c.star ? '★ ' : ''}${esc(c.name)} (${c.effect_hexes.join('/')})</option>`
+  ).join("");
+}
+
+function toggleTargetByName(name) {
+  const idx = SELECTED_TARGETS.findIndex((t) => t.name === name);
+  if (idx >= 0) {
+    SELECTED_TARGETS.splice(idx, 1);
+  } else {
+    const c = META.effect_catalog.find((x) => x.name === name);
+    if (!c) return;
+    SELECTED_TARGETS.push({ name: c.name, effect_ids: c.effect_ids, min_roll: 0, star: c.star });
+  }
+  renderStarChips();
+  renderSelectedTargets();
+}
+
+function addSelectedEffect() {
+  const name = $("effectSelect").value;
+  if (!name) return;
+  if (!SELECTED_TARGETS.some((t) => t.name === name)) toggleTargetByName(name);
+}
+
+function updateTargetRoll(idx, val) {
+  SELECTED_TARGETS[idx].min_roll = Math.max(0, Math.min(100, parseInt(val, 10) || 0));
+}
+
+function renderSelectedTargets() {
+  if (!SELECTED_TARGETS.length) {
+    $("selectedTargets").innerHTML = `<span style="color:var(--muted);font-size:12px">尚未选择目标词条</span>`;
+    return;
+  }
+  $("selectedTargets").innerHTML = SELECTED_TARGETS.map((t, i) => `
+    <span class="target-pill">
+      ${t.star ? '★' : ''} ${esc(t.name)}
+      <span style="font-size:11px;color:var(--muted)">最低分位</span>
+      <input type="number" min="0" max="100" value="${t.min_roll}" onchange="updateTargetRoll(${i}, this.value)">%
+      <span class="rm" onclick="toggleTargetByName('${esc(t.name)}')">×</span>
+    </span>
+  `).join("");
+}
+
+async function initScroll() {
+  showMsg("");
+  try {
+    const payload = {
+      seed: $("cfgSeed").value.trim(),
+      item_id: parseInt($("cfgItem").value, 10),
+      calamity_extra: $("cfgDepthMode").value === "extra",
+      rarity: parseInt($("cfgRarity").value, 10),
+      level: parseInt($("cfgLevel").value, 10) || 200,
+      revision: parseInt($("cfgRev").value, 10),
+      stage_mode: $("cfgStage").value,
+    };
+    const data = await api("/api/init", "POST", payload);
+    HISTORY = [{ label: "初始", state: data.state, prediction: data.prediction }];
+    HIST_IDX = 0;
+    renderSim();
+  } catch (e) {
+    showMsg("生成绘卷失败: " + e.message, "err");
+  }
+}
+
+async function initFromHex() {
+  showMsg("");
+  try {
+    const hex = $("cfgRecordHex").value.trim();
+    if (!hex) return showMsg("请先粘贴 464 位 Record Hex", "warn");
+    const data = await api("/api/init", "POST", { record_hex: hex });
+    HISTORY = [{ label: "存档导入", state: data.state, prediction: data.prediction }];
+    HIST_IDX = 0;
+    switchTab("sim");
+    renderSim();
+    showMsg("已从存档 Record Hex 成功载入！", "ok");
+  } catch (e) {
+    showMsg("导入失败: " + e.message, "err");
+  }
+}
+
+let SAVE_SCROLLS = [];
+
+async function scanLocalSaves() {
+  $("saveStatus").innerHTML = `<div class="notice info">正在扫描本机仁王3存档目录...</div>`;
+  try {
+    const res = await api("/api/saves");
+    if (!res.saves || !res.saves.length) {
+      $("saveSelectRow").classList.add("hidden");
+      $("saveStatus").innerHTML = `<div class="notice warn">未在默认目录 <code>${esc(res.save_root)}</code> 发现角色存档，可点击右上角「选择 SAVEDATA.BIN」手动导入。</div>`;
+      return;
+    }
+    $("saveSlotSelect").innerHTML = res.saves.map((s) =>
+      `<option value="${esc(s.path)}">${esc(s.slot_name)} · 账号 ${esc(s.account_id)} · 修改于 ${esc(s.mtime_text)}</option>`
+    ).join("");
+    $("saveSelectRow").classList.remove("hidden");
+    // Auto-select most recently modified save
+    let latestIdx = 0;
+    res.saves.forEach((s, i) => { if (s.mtime > res.saves[latestIdx].mtime) latestIdx = i; });
+    $("saveSlotSelect").selectedIndex = latestIdx;
+    await loadScrollsFromSelectedSave();
+  } catch (e) {
+    $("saveStatus").innerHTML = `<div class="notice err">扫描存档失败: ${esc(e.message)}</div>`;
+  }
+}
+
+async function loadScrollsFromSelectedSave() {
+  const path = $("saveSlotSelect").value;
+  if (!path) return;
+  $("saveStatus").innerHTML = `<div class="notice info">正在只读解密并读取绘卷列表...</div>`;
+  try {
+    const res = await api("/api/saves/scrolls", "POST", { path });
+    onSaveScrollsLoaded(res);
+  } catch (e) {
+    $("saveStatus").innerHTML = `<div class="notice err">读取存档失败: ${esc(e.message)}</div>`;
+  }
+}
+
+function loadSaveFromFile(input) {
+  const file = input.files && input.files[0];
+  if (!file) return;
+  $("saveStatus").innerHTML = `<div class="notice info">正在读取文件 ${esc(file.name)}...</div>`;
+  const reader = new FileReader();
+  reader.onload = async () => {
+    try {
+      const b64 = String(reader.result).split(",")[1] || "";
+      const res = await api("/api/saves/scrolls", "POST", { file_base64: b64 });
+      onSaveScrollsLoaded(res);
+    } catch (e) {
+      $("saveStatus").innerHTML = `<div class="notice err">读取文件失败: ${esc(e.message)}</div>`;
+    } finally {
+      input.value = "";
+    }
+  };
+  reader.readAsDataURL(file);
+}
+
+function onSaveScrollsLoaded(res) {
+  SAVE_SCROLLS = res.scrolls || [];
+  $("saveStatus").innerHTML = `<div class="notice ok">读取成功（${esc(res.layout)} · ${esc(res.revision_hex)} · 耗时 ${res.elapsed_ms} ms）：共找到 <b>${res.scroll_count}</b> 张绘卷${res.skipped_count ? `（跳过 ${res.skipped_count} 条异常/未识别记录）` : ""}。</div>`;
+  $("saveFilterRow").classList.remove("hidden");
+  $("saveScrollTableWrap").classList.remove("hidden");
+  renderSaveScrollTable();
+}
+
+function renderSaveScrollTable() {
+  const q = $("saveScrollFilter").value.trim().toLowerCase();
+  const list = SAVE_SCROLLS.filter((entry) => {
+    if (!q) return true;
+    const st = entry.state;
+    const hay = [
+      String(entry.inventory_slot + 1),
+      st.item_name,
+      st.seed_hex,
+      String(st.displayed_seed),
+      ...st.slots.map((s) => s.name),
+    ].join(" ").toLowerCase();
+    return hay.includes(q);
+  });
+  $("saveScrollCount").textContent = `显示 ${list.length} / ${SAVE_SCROLLS.length} 张`;
+  $("saveScrollTableBody").innerHTML = list.map((entry) => {
+    const st = entry.state;
+    const origIdx = SAVE_SCROLLS.indexOf(entry);
+    const flags = [];
+    if (entry.favorite) flags.push('<span class="badge badge-gold">喜好</span>');
+    if (entry.protected) flags.push('<span class="badge badge-blue">保护</span>');
+    const effStr = st.slots.map((s) => `${s.star ? '★' : ''}${esc(s.name)}${s.grace || s.placeholder ? '' : `(${s.roll}%)`}`).join("、");
+    return `
+      <tr>
+        <td class="mono">#${entry.inventory_slot + 1}</td>
+        <td><b>${esc(st.item_name)}</b><br><span class="badge badge-gold">R${st.rarity}</span> Lv.${st.level} ${flags.join(" ")}</td>
+        <td class="mono">${st.displayed_seed}<br><span style="color:var(--muted);font-size:11px">${st.seed_hex}</span></td>
+        <td class="mono">c=${st.counter} / p=${st.pity}<br>次=${st.attempts}</td>
+        <td style="max-width:360px">${effStr}</td>
+        <td style="white-space:nowrap">
+          <button class="small primary" onclick="loadSaveScrollIntoSim(${origIdx})">载入模拟</button>
+          <button class="small" onclick="copyScrollHex(${origIdx})">Hex</button>
+        </td>
+      </tr>
+    `;
+  }).join("");
+}
+
+async function loadSaveScrollIntoSim(idx) {
+  const entry = SAVE_SCROLLS[idx];
+  if (!entry) return;
+  try {
+    const data = await api("/api/init", "POST", { record_hex: entry.record_hex });
+    $("cfgSeed").value = String(data.state.displayed_seed);
+    $("cfgItem").value = String(data.state.item_id);
+    $("cfgRarity").value = String(data.state.rarity);
+    $("cfgLevel").value = String(data.state.level);
+    $("cfgRev").value = String(data.state.revision);
+    $("cfgDepthMode").value = data.state.calamity_extra ? "extra" : "normal";
+    HISTORY = [{ label: `存档#${entry.inventory_slot + 1}`, state: data.state, prediction: data.prediction }];
+    HIST_IDX = 0;
+    switchTab("sim");
+    renderSim();
+    showMsg(`已载入存档槽位 #${entry.inventory_slot + 1} 的「${data.state.item_name}」(Seed ${data.state.displayed_seed}, c=${data.state.counter}, p=${data.state.pity})。`, "ok");
+  } catch (e) {
+    showMsg("载入绘卷失败: " + e.message, "err");
+  }
+}
+
+async function copyScrollHex(idx) {
+  const entry = SAVE_SCROLLS[idx];
+  if (!entry) return;
+  $("cfgRecordHex").value = entry.record_hex;
+  try {
+    await navigator.clipboard.writeText(entry.record_hex);
+    showMsg(`已复制存档槽位 #${entry.inventory_slot + 1} 的 Record Hex。`, "ok");
+  } catch (_) {
+    showMsg(`已将槽位 #${entry.inventory_slot + 1} 的 Record Hex 填入上方输入框。`, "info");
+  }
+}
+
+async function doStep(choice) {
+  const cur = currentEntry();
+  if (!cur) return;
+  try {
+    const data = await api("/api/step", "POST", { state: cur.state, choice });
+    const label = choice === null ? "不替换" : `换槽${choice + 1}`;
+    HISTORY = HISTORY.slice(0, HIST_IDX + 1);
+    HISTORY.push({ label: `R${HISTORY.length}:${label}`, state: data.state, prediction: data.prediction });
+    HIST_IDX = HISTORY.length - 1;
+    renderSim();
+  } catch (e) {
+    showMsg("执行失败: " + e.message, "err");
+  }
+}
+
+async function applyManualMeta() {
+  const cur = currentEntry();
+  if (!cur) return;
+  const st = JSON.parse(JSON.stringify(cur.state));
+  st.counter = Math.max(0, Math.min(65535, parseInt($("manualCounter").value, 10) || 0));
+  st.pity = Math.max(0, Math.min(255, parseInt($("manualPity").value, 10) || 0));
+  try {
+    const data = await api("/api/recalc", "POST", { state: st });
+    HISTORY = HISTORY.slice(0, HIST_IDX + 1);
+    HISTORY.push({ label: `改c=${st.counter},p=${st.pity}`, state: data.state, prediction: data.prediction });
+    HIST_IDX = HISTORY.length - 1;
+    renderSim();
+  } catch (e) {
+    showMsg("应用状态失败: " + e.message, "err");
+  }
+}
+
+async function runFinishingTouches() {
+  const cur = currentEntry();
+  if (!cur) return;
+  try {
+    const data = await api("/api/finishing_touches", "POST", { state: cur.state });
+    HISTORY = HISTORY.slice(0, HIST_IDX + 1);
+    const info = data.result;
+    HISTORY.push({ label: info.success ? "画龙点睛成功" : "画龙点睛失败", state: data.state, prediction: data.prediction });
+    HIST_IDX = HISTORY.length - 1;
+    renderSim();
+    showMsg(info.success ? `画龙点睛成功！升至 R${info.new_rarity}，获得恩宠「${info.grace_name}」。` : `画龙点睛失败（抽签 ${info.draw} ≥ ${info.threshold}），保底 +1 -> ${info.next_pity}。`, info.success ? "ok" : "warn");
+  } catch (e) {
+    showMsg("画龙点睛失败: " + e.message, "err");
+  }
+}
+
+function jumpHistory(idx) {
+  HIST_IDX = idx;
+  renderSim();
+}
+
+function renderSim() {
+  const cur = currentEntry();
+  if (!cur) return;
+  const st = cur.state;
+  const pred = cur.prediction;
+
+  $("manualCounter").value = st.counter;
+  $("manualPity").value = st.pity;
+
+  $("timeline").innerHTML = HISTORY.map((h, i) =>
+    `<span class="crumb ${i === HIST_IDX ? 'active' : ''}" onclick="jumpHistory(${i})">${esc(h.label)}</span>`
+  ).join('<span style="color:var(--muted)">›</span>');
+
+  $("scrollMeta").innerHTML = `
+    <span>绘卷: <b>${esc(st.item_name)}</b></span>
+    <span>Seed: <b class="mono">${st.displayed_seed} (${st.seed_hex})</b></span>
+    <span>稀有度: <b>R${st.rarity}</b></span>
+    <span>Lv.<b>${st.level}</b></span>
+    <span>Rev.<b>${st.revision}</b></span>
+    <span>Mode: <b>${st.mode}</b></span>
+    <span>权重列: <b>${st.weight_col_nonreveal}/${st.weight_col_reveal}</b></span>
+    <span>Counter: <b>${st.counter}</b></span>
+    <span>添画Pity: <b>${st.pity}</b></span>
+    <span>尝试次数: <b>${st.attempts}</b></span>
+  `;
+
+  $("slotList").innerHTML = st.slots.map((s) => {
+    const cls = s.star ? "star" : (s.grace ? "grace" : "");
+    const badges = [];
+    if (s.locked) badges.push('<span class="badge badge-blue">固定</span>');
+    if (s.special) badges.push('<span class="badge badge-gold">指引</span>');
+    if (s.grace) badges.push('<span class="badge badge-purple">恩宠</span>');
+    if (s.star) badges.push('<span class="badge badge-gold">★ 星号</span>');
+    if (s.placeholder) badges.push('<span class="badge badge-gray">占位/杰作</span>');
+    return `
+      <div class="slot-row ${cls}">
+        <div class="slot-num">${s.slot + 1}</div>
+        <div>
+          <div class="slot-name">${esc(s.name)} ${badges.join(" ")}</div>
+          <div class="slot-meta mono">${s.effect_hex} · 组 ${s.group_key} · 分类 ${s.category}</div>
+        </div>
+        <div class="slot-val">数值 <b>${s.value}</b></div>
+        <div class="slot-val">${s.grace || s.placeholder ? '—' : `分位 <b>${s.roll}%</b>`}</div>
+      </div>
+    `;
+  }).join("");
+
+  if (pred.finishing_touches && pred.finishing_touches.eligible) {
+    const ft = pred.finishing_touches;
+    $("ftBox").innerHTML = `
+      <div class="notice ${ft.success ? 'ok' : 'warn'}" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+        <span><b>画龙点睛预览：</b>抽签 <code>${ft.draw}</code> / 门槛 <code>${ft.threshold}</code>（保底 ${ft.pity}）→ <b>${ft.success ? '成功' : '失败'}</b></span>
+        <button class="small" onclick="runFinishingTouches()">模拟执行画龙点睛</button>
+      </div>
+    `;
+  } else {
+    $("ftBox").innerHTML = "";
+  }
+
+  $("roundMeta").innerHTML = `
+    <span>当前 Counter: <b>${pred.counter} → ${pred.next_counter}</b></span>
+    <span>当前尝试次数: <b>${pred.attempts}</b></span>
+  `;
+
+  const pt = pred.painting;
+  if (!pt.eligible) {
+    $("paintingBox").innerHTML = `<div class="notice info">添画状态：当前绘卷不满足添画条件（槽位已满或已添画完成）。</div>`;
+  } else if (pt.success) {
+    $("paintingBox").innerHTML = `<div class="notice ok"><b>本轮将触发添画！</b> 抽签 <code>${pt.draw}</code> &lt; 门槛 <code>${pt.threshold}</code>。不同选择下新增的词条见下方各分支。</div>`;
+  } else {
+    $("paintingBox").innerHTML = `<div class="notice warn">本轮不触发添画（抽签 <code>${pt.draw}</code> ≥ 门槛 <code>${pt.threshold}</code>），完成后 Pity → <b>${pt.next_pity}</b>。</div>`;
+  }
+
+  $("choiceList").innerHTML = pred.branches.map((b) => {
+    const offered = b.choice === null ? null : pred.rerolls.find((r) => r.slot === b.choice);
+    const isStar = offered && offered.star;
+    const paintText = b.painting_effect
+      ? `<div class="slot-meta" style="color:var(--green);margin-top:2px">↳ 添画新增: ${b.painting_effect.star ? '★ ' : ''}${esc(b.painting_effect.name)} (数值 ${b.painting_effect.value}, 分位 ${b.painting_effect.roll}%)</div>`
+      : "";
+    if (b.choice === null) {
+      return `
+        <div class="choice-card">
+          <div>
+            <div class="slot-name">不替换词条（跳过本轮，Counter 仍 +1）</div>
+            ${paintText}
+          </div>
+          <button onclick="doStep(null)">选择并推进</button>
+        </div>
+      `;
+    }
+    return `
+      <div class="choice-card ${isStar ? 'star' : ''}">
+        <div>
+          <div class="slot-name">
+            <span class="badge badge-blue">槽位 ${b.choice + 1}</span>
+            ${isStar ? '<span class="badge badge-gold">★ 星号</span>' : ''}
+            ${esc(offered.name)}
+          </div>
+          <div class="slot-meta mono">${offered.effect_hex} · 数值 ${offered.value} · 分位 ${offered.roll}%</div>
+          ${paintText}
+        </div>
+        <button class="small ${isStar ? 'primary' : ''}" onclick="doStep(${b.choice})">替换并推进</button>
+      </div>
+    `;
+  }).join("");
+
+  updatePlanLockControls(st);
+}
+
+function updatePlanLockControls(st) {
+  const scrollKey = `${st.item_id}|${st.seed}|${st.counter}|${st.slots.map(s => s.effect_id).join(",")}`;
+  const slot2 = st.slots.find((s) => s.slot === 1);
+  const graceSlot = st.slots.find((s) => s.grace || s.grace_effect);
+
+  if (scrollKey !== LAST_LOCK_SCROLL_KEY) {
+    // Only reset smart defaults when switching to a different scroll identity
+    const baseKey = `${st.item_id}|${st.seed}`;
+    const prevBase = LAST_LOCK_SCROLL_KEY ? LAST_LOCK_SCROLL_KEY.split("|").slice(0, 2).join("|") : null;
+    if (baseKey !== prevBase) {
+      LOCKED_SLOTS = new Set();
+      if (slot2 && slot2.special) {
+        LOCKED_SLOTS.add(1);
+      }
+      $("planLockGrace").checked = true;
+    } else {
+      // Remove any out-of-range or invalid indices
+      LOCKED_SLOTS = new Set([...LOCKED_SLOTS].filter((i) => {
+        const s = st.slots[i];
+        return s && !s.locked && !s.grace && !s.grace_effect && !s.placeholder;
+      }));
+    }
+    LAST_LOCK_SCROLL_KEY = scrollKey;
+  }
+
+  $("planLockSlot2").checked = Boolean(slot2 && !slot2.locked && !slot2.grace && !slot2.grace_effect && !slot2.placeholder && LOCKED_SLOTS.has(1));
+  $("planLockSlot2").disabled = !slot2 || slot2.locked || slot2.grace || slot2.grace_effect || slot2.placeholder;
+  $("planLockSlot2Label").innerHTML = slot2
+    ? `锁定槽位 2（当前：<b>${esc(slot2.name)}</b> ${slot2.special ? '<span class="badge badge-gold">指引</span>' : ''}）`
+    : "锁定槽位 2（当前无槽位 2）";
+
+  $("planLockGraceLabel").innerHTML = graceSlot
+    ? `锁定恩宠槽（当前槽位 ${graceSlot.slot + 1}：<b>${esc(graceSlot.name)}</b>；添画后自动随恩宠顺延）`
+    : "锁定恩宠槽（当前无恩宠槽）";
+
+  renderPlanLockChips();
+}
+
+function syncSlot2Checkbox() {
+  if ($("planLockSlot2").checked) {
+    LOCKED_SLOTS.add(1);
+  } else {
+    LOCKED_SLOTS.delete(1);
+  }
+  renderPlanLockChips();
+}
+
+function toggleUserLockSlot(idx) {
+  const cur = currentEntry();
+  if (!cur) return;
+  const s = cur.state.slots[idx];
+  if (!s || s.locked || s.placeholder) return;
+  if (s.grace || s.grace_effect) {
+    $("planLockGrace").checked = !$("planLockGrace").checked;
+    renderPlanLockChips();
+    return;
+  }
+  if (LOCKED_SLOTS.has(idx)) {
+    LOCKED_SLOTS.delete(idx);
+  } else {
+    LOCKED_SLOTS.add(idx);
+  }
+  if (idx === 1) {
+    $("planLockSlot2").checked = LOCKED_SLOTS.has(1);
+  }
+  renderPlanLockChips();
+}
+
+function renderPlanLockChips() {
+  const cur = currentEntry();
+  if (!cur) return;
+  const lockGrace = $("planLockGrace").checked;
+  $("planLockChips").innerHTML = cur.state.slots.map((s) => {
+    const isGrace = s.grace || s.grace_effect;
+    if (s.locked) {
+      return `<span class="chip selected" style="opacity:0.75;cursor:default">🔒 槽${s.slot + 1} ${esc(s.name)}（固定）</span>`;
+    }
+    if (s.placeholder) {
+      return `<span class="chip" style="opacity:0.5;cursor:default">槽${s.slot + 1} ${esc(s.name)}（占位）</span>`;
+    }
+    if (isGrace) {
+      return `<button class="chip ${lockGrace ? 'selected' : ''}" onclick="toggleUserLockSlot(${s.slot})">${lockGrace ? '🔒 ' : ''}槽${s.slot + 1} ${esc(s.name)}（恩宠）</button>`;
+    }
+    const locked = LOCKED_SLOTS.has(s.slot);
+    return `<button class="chip ${locked ? 'selected' : ''}" onclick="toggleUserLockSlot(${s.slot})">${locked ? '🔒 ' : ''}槽${s.slot + 1} ${esc(s.name)}${s.special ? '（指引）' : ''}</button>`;
+  }).join("");
+}
+
+async function runPlan() {
+  const cur = currentEntry();
+  if (!cur) return;
+  if (!SELECTED_TARGETS.length) {
+    $("planResult").innerHTML = `<div class="notice warn">请先选择至少一个目标词条。</div>`;
+    return;
+  }
+  const btn = $("btnPlan");
+  btn.disabled = true; btn.textContent = "正在搜索...";
+  $("planResult").innerHTML = `<div class="notice info">正在进行 Beam Search 规划，请稍候...</div>`;
+  try {
+    LAST_PLAN = await api("/api/plan", "POST", {
+      state: cur.state,
+      targets: SELECTED_TARGETS.map((t) => ({ name: t.name, label: t.name, effect_ids: t.effect_ids, min_roll: t.min_roll })),
+      max_rounds: parseInt($("planMaxRounds").value, 10) || 12,
+      beam_width: parseInt($("planBeam").value, 10) || 350,
+      lock_matched_slots: $("planLockMatched").checked,
+      lock_slot2: $("planLockSlot2").checked,
+      lock_slot_indices: [...LOCKED_SLOTS].sort((a, b) => a - b),
+      lock_grace: $("planLockGrace").checked,
+    });
+    renderPlanResult();
+  } catch (e) {
+    $("planResult").innerHTML = `<div class="notice err">规划失败: ${esc(e.message)}</div>`;
+  } finally {
+    btn.disabled = false; btn.textContent = "规划最短洗练顺序";
+  }
+}
+
+function renderPlanResult() {
+  const r = LAST_PLAN;
+  if (!r) return;
+  const valMsgs = [];
+  if (r.validation && r.validation.errors && r.validation.errors.length) {
+    valMsgs.push(`<div class="notice err">${r.validation.errors.map(esc).join("<br>")}</div>`);
+  }
+  if (r.validation && r.validation.warnings && r.validation.warnings.length) {
+    valMsgs.push(`<div class="notice warn">${r.validation.warnings.map(esc).join("<br>")}</div>`);
+  }
+
+  const prot = r.protection;
+  const anyLockWanted = $("planLockSlot2").checked || LOCKED_SLOTS.size > 0 || $("planLockGrace").checked;
+  const protBadges = [];
+  let staleHtml = "";
+  if (prot) {
+    if (prot.locked_slot_indices && prot.locked_slot_indices.length) {
+      protBadges.push(`已锁槽位 ${prot.locked_slot_indices.map((i) => i + 1).join("/")}`);
+    }
+    protBadges.push(prot.lock_grace ? "已保护恩宠槽（随添画动态顺延）" : "未保护恩宠槽");
+  } else if (anyLockWanted) {
+    staleHtml = `<div class="notice err"><b>警告：</b>后台未返回保护确认信息，你当前可能连接到了旧版模拟器后台进程！请关闭所有模拟器黑框窗口后重新双击 <code>启动模拟器.bat</code>。</div>`;
+  }
+  const protHtml = staleHtml + (protBadges.length ? `<div class="notice info">保护规则：${esc(protBadges.join(" · "))}</div>` : "");
+
+  if (!r.found) {
+    let extra = "";
+    if (r.best_partial) {
+      extra = `<div class="notice info">未找到完整解，最佳部分解在 <b>${r.best_partial.rounds}</b> 轮命中 <b>${r.best_partial.matched_count}/${SELECTED_TARGETS.length}</b> 个目标。可尝试增大最大轮数或 Beam 宽度。</div>`;
+    }
+    $("planResult").innerHTML = protHtml + valMsgs.join("") + `<div class="notice warn">未在 ${r.max_rounds || ''} 轮内找到完整方案（探索 ${r.states_explored} 状态，耗时 ${r.elapsed_ms} ms）。</div>` + extra;
+    return;
+  }
+
+  const solsHtml = r.solutions.map((sol, si) => {
+    if (sol.rounds === 0) {
+      return `<div class="notice ok">当前绘卷已经满足全部目标词条！</div>`;
+    }
+    const rows = sol.steps.map((st) => {
+      const ce = st.chosen_effect;
+      const actText = ce ? `${esc(st.action_label)} → ${ce.star ? '★ ' : ''}${esc(ce.name)} (${ce.effect_hex}, 数值 ${ce.value}, 分位 ${ce.roll}%)` : "不替换词条";
+      const shiftNote = st.grace_shifted ? `<br><span style="color:var(--purple);font-size:11px">恩宠槽顺延：槽位 ${st.grace_shifted.from + 1} → ${st.grace_shifted.to + 1}</span>` : "";
+      const paint = st.painting_effect ? `添画: ${st.painting_effect.star ? '★ ' : ''}${esc(st.painting_effect.name)} (${st.painting_effect.roll}%)${shiftNote}` : "—";
+      return `<tr><td>第 ${st.round} 轮</td><td class="mono">${st.counter_before}→${st.counter_after}</td><td>${actText}</td><td>${paint}</td></tr>`;
+    }).join("");
+    return `
+      <div style="margin-top:10px;border:1px solid var(--border);border-radius:8px;padding:10px">
+        <div class="row-actions" style="justify-content:space-between;margin-bottom:8px">
+          <div><b>方案 ${si + 1}：${sol.rounds} 轮达成</b> <span class="badge badge-green">命中总分位 ${sol.roll_sum}%</span></div>
+          <button class="small primary" onclick="loadPlanIntoSim(${si})">载入模拟器逐步演练</button>
+        </div>
+        <div class="table-wrap"><table><thead><tr><th>轮次</th><th>Counter</th><th>操作</th><th>添画</th></tr></thead><tbody>${rows}</tbody></table></div>
+      </div>
+    `;
+  }).join("");
+
+  $("planResult").innerHTML = protHtml + valMsgs.join("") + `<div class="notice ok">规划成功！找到 ${r.solutions.length} 条最短路径（探索 ${r.states_explored} 状态，耗时 ${r.elapsed_ms} ms）。</div>` + solsHtml;
+}
+
+async function loadPlanIntoSim(solIdx) {
+  const cur = currentEntry();
+  if (!cur || !LAST_PLAN || !LAST_PLAN.solutions[solIdx]) return;
+  const sol = LAST_PLAN.solutions[solIdx];
+  // Replay sequentially from current state to populate exact predictions at each step
+  let state = cur.state;
+  const startInit = await api("/api/recalc", "POST", { state });
+  const newHist = [{ label: "起点", state: startInit.state, prediction: startInit.prediction }];
+  for (const step of sol.steps) {
+    const res = await api("/api/step", "POST", { state, choice: step.choice });
+    state = res.state;
+    const lbl = step.choice === null ? "不替换" : `换槽${step.choice + 1}`;
+    newHist.push({ label: `R${step.round}:${lbl}`, state: res.state, prediction: res.prediction });
+  }
+  HISTORY = newHist;
+  HIST_IDX = newHist.length - 1;
+  switchTab("sim");
+  renderSim();
+  showMsg(`已载入方案 ${solIdx + 1}（共 ${sol.rounds} 轮），点击上方时间线可回看每一步。`, "ok");
+}
+
+async function runScan() {
+  const cur = currentEntry();
+  if (!cur) return;
+  const btn = $("btnScan");
+  btn.disabled = true; btn.textContent = "扫描中...";
+  $("scanSummary").innerHTML = `<div class="notice info">正在 BFS 扫描可达词条池...</div>`;
+  try {
+    LAST_SCAN = await api("/api/scan", "POST", {
+      state: cur.state,
+      max_depth: parseInt($("scanDepth").value, 10) || 3,
+      max_states_per_depth: 600,
+      lock_slot2: $("planLockSlot2").checked,
+      lock_slot_indices: [...LOCKED_SLOTS].sort((a, b) => a - b),
+      lock_grace: $("planLockGrace").checked,
+    });
+    const scanProt = LAST_SCAN.protection;
+    const scanProtParts = [];
+    if (scanProt) {
+      if (scanProt.locked_slot_indices && scanProt.locked_slot_indices.length) {
+        scanProtParts.push(`已锁槽位 ${scanProt.locked_slot_indices.map((i) => i + 1).join("/")}`);
+      }
+      scanProtParts.push(scanProt.lock_grace ? "已保护恩宠槽" : "未保护恩宠槽");
+    }
+    const scanProtText = scanProtParts.length ? ` · 保护：${esc(scanProtParts.join(" / "))}` : "";
+    $("scanSummary").innerHTML = `
+      <div class="notice ${LAST_SCAN.truncated ? 'warn' : 'ok'}">
+        前 <b>${LAST_SCAN.max_depth}</b> 轮探索 <b>${LAST_SCAN.states_explored}</b> 个状态（耗时 ${LAST_SCAN.elapsed_ms} ms）${LAST_SCAN.truncated ? '，部分层已达状态上限截断' : ''}${scanProtText}：
+        理论合法词条池 <b>${LAST_SCAN.theoretical_pool_count}</b> 个，可达 <b>${LAST_SCAN.reachable_count}</b> 个（其中星号词条 <b>${LAST_SCAN.reachable_star_count}</b> 个）。
+      </div>
+    `;
+    $("scanFilterRow").classList.remove("hidden");
+    $("scanTableWrap").classList.remove("hidden");
+    $("theoPoolWrap").classList.remove("hidden");
+    $("theoPoolSummary").textContent = `查看本绘卷理论全合法洗练词条池（共 ${LAST_SCAN.theoretical_pool_count} 个）`;
+    renderScanTable();
+    renderTheoPool();
+  } catch (e) {
+    $("scanSummary").innerHTML = `<div class="notice err">扫描失败: ${esc(e.message)}</div>`;
+  } finally {
+    btn.disabled = false; btn.textContent = "开始扫描";
+  }
+}
+
+function renderScanTable() {
+  if (!LAST_SCAN) return;
+  const q = $("scanFilterText").value.trim().toLowerCase();
+  const starOnly = $("scanStarOnly").checked;
+  const rows = LAST_SCAN.reachable.filter((x) => (!starOnly || x.star) && (!q || x.name.toLowerCase().includes(q) || x.effect_hex.toLowerCase().includes(q)));
+  $("scanTableBody").innerHTML = rows.map((x) => `
+    <tr class="${x.star ? 'star-row' : ''}">
+      <td>${x.star ? '★' : ''}</td>
+      <td>${esc(x.name)} <span class="mono" style="color:var(--muted)">(${x.effect_hex})</span></td>
+      <td>第 ${x.earliest_round} 轮</td>
+      <td>${esc(x.source)}</td>
+      <td class="mono">${x.best_roll}% / ${x.best_value}</td>
+      <td>${x.path.map((p) => `R${p.round}:${esc(p.label)}`).join(" → ")}</td>
+    </tr>
+  `).join("");
+}
+
+function renderTheoPool() {
+  if (!LAST_SCAN) return;
+  $("theoPoolBody").innerHTML = LAST_SCAN.theoretical_pool.map((x) => `
+    <tr class="${x.star ? 'star-row' : ''}">
+      <td>${x.star ? '★' : ''}</td>
+      <td>${esc(x.name)} <span class="mono" style="color:var(--muted)">(${x.effect_hex})</span></td>
+      <td>${x.category}</td>
+      <td class="mono">${x.weight}</td>
+      <td class="mono">${x.base_prob_pct}%</td>
+      <td>${x.conflicts_with_locked ? '<span class="badge badge-red">互斥</span>' : '<span class="badge badge-green">可用</span>'}</td>
+    </tr>
+  `).join("");
+}
+
+loadMeta();
+</script>
+</body>
+</html>
