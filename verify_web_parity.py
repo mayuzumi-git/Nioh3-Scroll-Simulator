@@ -15,7 +15,7 @@ from archive_loader import load_game_data
 from planner import build_effect_catalog
 from scroll_sim import ScrollEngine, ScrollState, reroll_seed, preserve_attempt, mode_gate, grace_mask, seed_mask
 from server import create_app_handler
-from verify_engine import observed_rows
+from verify_engine import generator_record, guide_fixture, observed_rows
 
 ROOT = Path(__file__).resolve().parent
 NODE = os.getenv("NODE") or shutil.which("node") or str(
@@ -124,6 +124,80 @@ def main():
         for path in ("/../server.py", "/%2e%2e/server.py", "/..%5cREADME.md", "/../premium-ui.json"):
             assert request(path)[0] in (403, 404)
         api("meta")
+        first = dict(item_id=0xD523, seed=314001683, rarity=4, level=185, revision=2)
+        assert api("init", **first, stage_mode="stage_one")["state"]["slots"][1]["effect_id"] == 0xBA1C
+        revealed = api("init", **first, stage_mode="finalized")["state"]["slots"][1]
+        assert revealed["star"] and not revealed["special"] and revealed["special_slot"]
+        old = engine.stage_generate(0xD523, 314001683, 4, 185).to_dict(engine)
+        old["slots"][1]["slot_flag"] = 0
+        ordinary = api("recalc", state=old)
+        assert ordinary["state"]["slots"][1]["special"] and not ordinary["state"]["slots"][1]["special_slot"]
+        assert not ordinary["prediction"]["rerolls"][0]["special"]
+        heart = dict(first, seed=268435641)
+        assert api("init", **heart, stage_mode="stage_one")["state"]["slots"][1]["effect_id"] == 0xBA1C
+        assert api("init", **heart, stage_mode="finalized")["state"]["slots"][1]["effect_id"] == 0xA146
+
+        guide = guide_fixture(engine)
+        initial = guide.to_dict(engine)
+        step = api("step", state=initial, choice=1)
+        current = step["state"]
+        paint = step["applied_branch"]["painting_effect"]
+        for obj, eid, roll in ((current["slots"][1], 0xBA1C, 95), (paint, 0xD40A, 84),
+                               (step["prediction"]["rerolls"][0], 0xCF2B, 94)):
+            assert (obj["effect_id"], obj["roll"]) == (eid, roll)
+        assert current["slots"][1]["slot_flag"] == 1 and paint["slot_flag"] == 0
+        second = api("step", state=current, choice=1)
+        third = api("step", state=second["state"], choice=1)["state"]["slots"][1]
+        assert (third["effect_id"], third["roll"], third["slot_flag"]) == (0x8BDA, 94, 1)
+        assert api("recalc", state=current)["state"]["slots"][1]["slot_flag"] == 1
+        legacy = guide.to_dict(engine)
+        for slot in legacy["slots"]:
+            slot.pop("slot_flag")
+            slot.pop("special_slot")
+        legacy_state = ScrollState.from_dict(legacy)
+        old_step = api("step", state=legacy, choice=1)["state"]["slots"][1]
+        assert (old_step["effect_id"], old_step["roll"], old_step["slot_flag"]) == (0xECD8, 95, 0)
+        old_rows = observed_rows(engine, legacy_state, legacy_state)
+        assert api("infer_counter", base_state=legacy, rows=old_rows, max_counter=0)["matches"]
+        old_skip = api("step", state=legacy, choice=None)
+        old_follow = {"names": [x["name"] for x in old_skip["prediction"]["rerolls"]],
+                      "painting": old_skip["applied_branch"]["painting_effect"]["name"]}
+        assert api("infer_counter", base_state=legacy, rows=old_rows, max_counter=0,
+                   followup=old_follow)["matches"][0]["counter"] == 1
+        assert not api("plan", state=legacy, targets=[by_name["通往人道的指引"]])["validation"]["ok"]
+        raw = generator_record()
+        for flag, expected_id in ((0, 0x3A8E), (0x80000000, 0x5A80)):
+            raw[0x60:0x64] = flag.to_bytes(4, "little")
+            record = api("init", record_hex=raw.hex())
+            assert record["state"]["slots"][1]["slot_flag"] == flag
+            offer = record["prediction"]["rerolls"][0]
+            assert (offer["effect_id"], offer["roll"], offer["slot_flag"]) == (expected_id, 92, flag)
+        for locked in (False, True):
+            api("scan", state=initial, max_depth=2, lock_slot2=locked)
+            for maximize in (False, True):
+                plan = api("plan", state=initial, targets=[by_name["通往修罗道的指引"]],
+                           max_rounds=2, lock_slot2=locked, maximize_values=maximize)
+                assert plan["found"] == plan["validation"]["ok"] == (not locked)
+        over = api("plan", state=initial, targets=[by_name[n] for n in ("体力", "坚忍度", "体之深奥", "刚之深奥")])
+        assert any("普通目标数量" in msg for msg in over["validation"]["errors"])
+        rows = observed_rows(engine, guide, ScrollState.from_dict(current), False)
+        skipped = api("step", state=current, choice=None)
+        follow = {"names": [x["name"] for x in skipped["prediction"]["rerolls"]]}
+        for check in (None, follow):
+            result = api("infer_counter", base_state=initial, rows=rows, max_counter=12, followup=check)
+            assert [m["original_counter"] for m in result["matches"]] == [1]
+        for i, field, name in ((1, "effect_name", "体力"), (1, "cand_name", "体力"),
+                               (2, "cand_name", "通往人道的指引"), (4, "effect_name", "通往人道的指引")):
+            bad = [dict(row) for row in rows]
+            bad[i][field] = name
+            assert "error" in api("infer_counter", base_state=initial, rows=bad, max_counter=12)
+        for i, name in ((0, "体力"), (1, "通往人道的指引")):
+            bad = follow["names"].copy()
+            bad[i] = name
+            assert "error" in api("infer_counter", base_state=initial, rows=rows, followup={"names": bad})
+        retry = observed_rows(engine, guide, guide, False)
+        retry[1]["retry_same"] = True
+        assert api("infer_counter", base_state=initial, rows=retry, max_counter=2)["combos"] > 1
         for item, grade in [(0x1e82, 3), (0x516d, 3), (0xe604, 3), (0xdd82, 4),
                             (0xd523, 3), (0xd523, 4), (0xd523, 5)]:
             for seed in (0, 1, 7, 42, 12345, 0xffffffff):
@@ -151,7 +225,7 @@ def main():
         api("scan", state=state, max_depth=3)
         api("scan", state=state, max_depth=5, max_states_per_depth=50, lock_slot2=True, lock_grace=True)
         api("plan", state=state, targets=[by_name[n] for n in ("体之深奥", "刚之深奥")])
-        for limit in (1, 3, 5):
+        for limit in (1, 3, 4, 5):
             api("plan", state=state, targets=[by_name[n] for n in ("体力", "坚忍度")],
                 lock_slot_indices=[1], max_rounds=limit)
         for maximize in (False, True):
@@ -159,6 +233,10 @@ def main():
                 api("plan", state=api("init", seed=1)["state"], max_rounds=6, beam_width=100,
                     targets=[by_name[n] for n in ("精髓并存（忍者）", "武技伤害")],
                     lock_slot_indices=locks, maximize_values=maximize)
+        for maximize in (False, True):
+            api("plan", state=api("init", seed=10)["state"], max_rounds=6, beam_width=100,
+                targets=[by_name[n] for n in ("武之深奥", "体力")],
+                lock_slot_indices=[1], maximize_values=maximize)
         api("plan", state=state, targets=[{"effect_id": 1}])
         api("infer_counter", base_state=state, rows=[])
         for pity in (0, 5):
@@ -185,7 +263,14 @@ def main():
             result = save_reader.read_scrolls_from_bytes(Path(save["path"]).read_bytes(), engine)
             add("save", save["path"], result)
             print("SAVEDATA02:", result["scroll_count"], "scrolls")
-            if result["scrolls"]:
+            for record in result["scrolls"]:
+                if record["inventory_slot"] in (0, 38, 40, 41, 42):
+                    live = api("init", record_hex=record["record_hex"])
+                    print("#%d c=%d flag=%d" % (record["inventory_slot"] + 1, live["state"]["counter"],
+                                                live["state"]["slots"][1]["slot_flag"]),
+                          [(x["slot"] + 1, x["effect_hex"], x["name"], x["roll"])
+                           for x in live["prediction"]["rerolls"]])
+            if result["scrolls"] and result["scrolls"][0]["inventory_slot"] not in (0, 38):
                 api("init", record_hex=result["scrolls"][0]["record_hex"])
         http.shutdown()
     raw = subprocess.check_output([NODE, "-e", RUNNER], cwd=ROOT, input=json.dumps(tests).encode())

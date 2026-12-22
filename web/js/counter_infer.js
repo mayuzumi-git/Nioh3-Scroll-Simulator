@@ -23,12 +23,17 @@
     if (rows.length === order.length + 1 && e.painting_eligible(base)) order.splice(insertAt(base.slots), 0, null);
     if (rows.some(r => !("base_index" in r))) throw Error("'base_index'");
     if (rows.length !== order.length || rows.some((r, i) => r.base_index !== order[i])) throw Error("请按初始槽位顺序填写，添画只能在恩宠前新增一次。");
-    const names = new Map(),
+    const normalByName = new Map(),
+      specialByName = new Map(),
       observed = new Map(),
       all = new Set();
+    for (const c of e._scroll_rows) if (c.is_special) {
+      if (!specialByName.has(c.name)) specialByName.set(c.name, new Set());
+      specialByName.get(c.name).add(c.id);
+    }
     for (const reveal of [true, false]) for (const c of e.candidates(base, reveal)) {
-      if (!names.has(c.name)) names.set(c.name, new Set());
-      names.get(c.name).add(c.id);
+      if (!normalByName.has(c.name)) normalByName.set(c.name, new Set());
+      normalByName.get(c.name).add(c.id);
     }
     for (let j = 0; j < 46; j++) for (let k = 0; k < 46; k++) all.add(e.roll_from_indices(g, j, k));
     const rolls = [...all].sort((a, b) => a - b);
@@ -45,22 +50,20 @@
         return [[original]];
       }
       if (!cand && (!observed.size || cv !== null)) throw Error(label + " 请填写本轮候选词条。");
+      const names = initial?.special_slot ? specialByName : normalByName;
       if (cand && !names.has(cand)) throw Error(label + " 候选词条不在该绘卷词条池中，请从列表选择。");
       observed.set(i, [names.get(cand), cv]);
       const sameName = original && initial.name === name,
         invalid = label + " 当前数值不符，请核对或留空。";
-      if (sameName && (initial.special || value === null && !row.retry_same)) {
-        if (value !== null && value !== original.value) throw Error(invalid);
-        return [[original]];
-      }
-      if (!names.has(name)) throw Error(label + " 当前词条无效，请从列表选择。");
+      if (sameName && value === null && !row.retry_same) return [[original]];
+      if (!sameName && !names.has(name)) throw Error(label + " 当前词条无效，请从列表选择。");
       const ids = new Set(names.get(name));
       if (sameName) ids.add(original.effect_id);
       const variants = [];
       for (const id of [...ids].sort((a, b) => a - b)) {
         const slots = [];
         for (const roll of rolls) {
-          let x = e._make_slot(id, roll, g, base.level, i);
+          let x = e._make_slot(id, roll, g, base.level, i, 0, original?.slot_flag ?? 0);
           if (original?.effect_id === id) x = SlotState.from_dict({
             ...original,
             value: x.value,
@@ -81,6 +84,7 @@
     return {
       options,
       observed,
+      normalByName, specialByName,
       order
     };
   }
@@ -140,6 +144,7 @@
     const {
         options,
         observed,
+        normalByName, specialByName,
         order
       } = parseRows(e, base, rows),
       added = order.includes(null),
@@ -149,16 +154,18 @@
       if (!Array.isArray(followup.names)) throw Error("请填写下一轮候选。");
       painting = clean(followup.painting);
       if (painting && (added || !e.painting_eligible(base))) throw Error("这张绘卷不能再次添画。");
-      const valid = new Set(e._scroll_rows.filter(x => !x.is_special).map(x => x.name));
-      if (painting && !valid.has(painting)) throw Error("请从列表中选择实际添画的词条。");
+      const nextOrder = [...order];
+      if (painting && !normalByName.has(painting)) throw Error("请从列表中选择实际添画的词条。");
       let indices = [...observed.keys()];
       if (painting) {
         const at = insertAt(base.slots);
+        nextOrder.splice(at, 0, null);
         indices = indices.map(i => i + Number(i >= at)).concat(at).sort((a, b) => a - b);
       }
       if (indices.length !== followup.names.length) throw Error("下一轮槽位数量不符，请检查是否触发添画。");
       indices.forEach((i, j) => {
         const name = clean(followup.names[j]);
+        const valid = base.slots[nextOrder[i]]?.is_special_slot ? specialByName : normalByName;
         if (name && !valid.has(name)) throw Error("下一轮槽位 " + (i + 1) + " 候选无效，请从列表选择。");
         if (name) nextNames.set(i, name);
       });

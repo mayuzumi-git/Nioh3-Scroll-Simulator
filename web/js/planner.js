@@ -15,7 +15,7 @@
   }
   function buildEffectCatalog(e) {
     const names = new Map();
-    for (const x of e._scroll_rows) if (!x.is_special) {
+    for (const x of e._scroll_rows) {
       if (!names.has(x.name)) names.set(x.name, []);
       names.get(x.name).push(x.id);
     }
@@ -28,6 +28,7 @@
         effect_ids,
         effect_hexes: effect_ids.map(id => hex(id)),
         star: first.is_star,
+        special: !!first.is_special,
         category: first.category,
         weights: first.scroll_weights,
         group_keys: sorted(new Set(effects.map(x => x.group_key))),
@@ -45,7 +46,7 @@
           conflict_hi
         }))
       };
-    }).sort((a, b) => b.star - a.star || cmp(a.name, b.name));
+    }).sort((a, b) => a.special - b.special || b.star - a.star || cmp(a.name, b.name));
   }
   const grace = (e, x) => x.is_grace || !!e.effects[x.effect_id]?.is_grace;
   function locks(e, s, indices) {
@@ -66,15 +67,20 @@
     const errors = [],
       warnings = [],
       user = locks(e, s, indices),
-      pool = e.candidates(s, true);
+      pool = [...e.candidates(s, true), ...e.candidates(s, true, s.rarity, [false, true])];
     const fixed = Array.from(s.slots.entries()).filter(([i, x]) => x.is_locked || user.has(i));
     const label = ([i, x]) => "槽位" + (i + 1) + "「" + (e.effects[x.effect_id]?.name ?? hex(x.effect_id)) + "」(" + (x.is_locked ? "固定" : "已保护") + ")";
     const match = t => fixed.find(([, x]) => t.effect_ids.includes(x.effect_id) && x.roll >= t.min_roll);
-    const free = s.slots.filter((x, i) => !x.is_locked && !user.has(i) && !x.is_placeholder && !x.is_grace && !(protect && grace(e, x))).length;
-    const future = Number(e.painting_eligible(s)),
-      need = targets.filter(t => !match(t)).length;
+    const slots = s.slots.filter((x, i) => !x.is_locked && !user.has(i) && !x.is_placeholder && !x.is_grace && !(protect && grace(e, x)));
+    const guides = slots.filter(x => x.is_special_slot).length,
+      free = slots.length - guides,
+      future = Number(e.painting_eligible(s)),
+      unmet = targets.filter(t => !match(t)),
+      specialNeed = unmet.filter(t => t.effect_ids.some(id => e.effects[id]?.is_special)).length,
+      need = unmet.length - specialNeed;
+    if (specialNeed > guides) errors.push(`指引目标 (${specialNeed}) 超过未锁定指引槽数量 (${guides})。请取消锁槽2或更换战界绘卷。`);
     const note = user.size ? "，已额外锁定 " + user.size + " 个槽位" : "";
-    if (need > free + future) errors.push("待洗目标数量 (" + need + ") 超过可用可洗词条槽位上限 (" + (free + future) + "，当前可洗 " + free + " + 可添画 " + future + note + ")。");
+    if (need > free + future) errors.push("待洗普通目标数量 (" + need + ") 超过可用可洗词条槽位上限 (" + (free + future) + "，当前可洗 " + free + " + 可添画 " + future + note + ")。");
     const caps = e.capacities(s.rarity),
       counts = new Map();
     for (const [, x] of fixed) if (!(x.eff_flags & 3) && caps[x.category] > 0) caps[x.category]--;
@@ -84,7 +90,7 @@
         valid = pool.filter(c => t.effect_ids.includes(c.id));
       const remaining = valid.filter(c => !fixed.some(([, x]) => e.conflict(c, x)));
       if (!valid.length) {
-        if (hit) warnings.push(name + "已由" + label(hit) + "满足。");else errors.push(name + "不在当前绘卷的洗词条候选池中（可能仅限战界初生词条或当前稀有度不可洗）。");
+        if (hit) warnings.push(name + "已由" + label(hit) + "满足。");else errors.push(name + "不在当前绘卷的洗词条候选池中（请核对绘卷类型和稀有度）。");
       } else if (!remaining.length) {
         if (hit) warnings.push(name + "已由" + label(hit) + "提供，无需再洗。");else errors.push(name + "与" + fixed.filter(([, x]) => valid.some(c => e.conflict(c, x))).map(label).join("、") + "互斥，无法同时存在。");
       } else if (remaining.every(c => c.category === remaining[0].category)) {
@@ -177,6 +183,7 @@
       const {
         name,
         is_star: star,
+        is_special: special,
         color_grade,
         category
       } = e.effects[id];
@@ -185,11 +192,12 @@
         effect_hex: hex(id),
         name,
         star,
+        special,
         color_grade,
         category
       };
     }).sort((a, b) => b.star - a.star || a.earliest_round - b.earliest_round || b.best_roll - a.best_roll || cmp(a.name, b.name));
-    const theoretical_pool = e.get_theoretical_reroll_pool(s);
+    const theoretical_pool = e.get_theoretical_reroll_pool(s, locked);
     return {
       max_depth,
       states_explored,
@@ -216,7 +224,7 @@
       maxima = new Map();
     for (const t of targets) {
       const effects = t.effect_ids.map(i => e.effects[i]);
-      if (effects.some(x => !x || x.is_star || x.name !== effects[0].name)) continue;
+      if (effects.some(x => !x || x.is_star || x.is_special || x.name !== effects[0].name)) continue;
       const scores = new Map(),
         possible = new Set();
       for (const x of effects) {
@@ -284,6 +292,8 @@
     max_rounds = clamp(max_rounds, 1, 25);
     beam_width = clamp(beam_width, 50, 1500);
     const available = new Set([...s.slots, ...e.candidates(s, true), ...e.candidates(s, false)].map(x => x.effect_id));
+    if (s.slots.some((x, i) => !locked.has(i) && !x.is_locked && x.is_special_slot))
+      for (const c of e.candidates(s, true, s.rarity, [false, true])) available.add(c.id);
     const {
         lower,
         maxima

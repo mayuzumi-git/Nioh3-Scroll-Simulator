@@ -67,18 +67,22 @@
     return rng.index(10000) < threshold;
   }
   class SlotState {
-    constructor(group_key, effect_id, value, roll, cat_flags, eff_flags) {
+    constructor(group_key, effect_id, value, roll, cat_flags, eff_flags, slot_flag = 0) {
       Object.assign(this, {
         group_key,
         effect_id,
         value,
         roll,
         cat_flags,
-        eff_flags
+        eff_flags,
+        slot_flag
       });
     }
     static from_dict(s) {
-      return new SlotState(+s.group_key, +s.effect_id, +s.value, +s.roll, +s.cat_flags, +s.eff_flags);
+      return new SlotState(+s.group_key, +s.effect_id, +s.value, +s.roll, +s.cat_flags, +s.eff_flags, Number(s.slot_flag ?? 0));
+    }
+    get is_special_slot() {
+      return this.slot_flag !== 0;
     }
     get is_locked() {
       return !!(this.cat_flags & 64);
@@ -102,7 +106,7 @@
       return this.roll & 255 | (this.cat_flags & 255) << 8 | (this.eff_flags & 255) << 16;
     }
     key_tuple() {
-      return [this.effect_id, this.roll, this.value, this.cat_flags, this.eff_flags];
+      return [this.effect_id, this.roll, this.value, this.cat_flags, this.eff_flags, this.slot_flag];
     }
     to_dict(slot, e) {
       const eff = e.effects[this.effect_id],
@@ -121,6 +125,7 @@
         grace: this.is_grace,
         grace_effect: eff?.is_grace ?? this.is_grace,
         special: !!eff?.is_special,
+        special_slot: this.is_special_slot,
         star: this.is_star,
         placeholder: this.is_placeholder,
         rerollable: !this.is_locked && !this.is_grace && !this.is_placeholder
@@ -150,7 +155,7 @@
       return state;
     }
     dedup_key() {
-      return [this.counter, this.rarity, this.pity, this.flags & 0x30000000, ...this.slots.map(s => [s.effect_id, s.roll, s.cat_flags & 127, s.eff_flags])].join(",");
+      return [this.counter, this.rarity, this.pity, this.flags & 0x30000000, ...this.slots.map(s => [s.effect_id, s.roll, s.cat_flags & 127, s.eff_flags, s.slot_flag])].join(",");
     }
     to_dict(e) {
       const item = e.item(this.item_id),
@@ -273,14 +278,18 @@
       this.pools.set(key, out);
       return out;
     }
-    candidates(s, reveal, g = s.rarity) {
-      return this._get_fast_candidates(s.item_id, g, this.weight_slot(s.item_id, s.mode, reveal));
+    candidates(s, reveal, g = s.rarity, stage_req = null) {
+      return this._get_fast_candidates(s.item_id, g, this.weight_slot(s.item_id, s.mode, reveal), stage_req);
     }
-    get_theoretical_reroll_pool(s) {
+    get_theoretical_reroll_pool(s, protectedSlots = new Set()) {
       const pool = this.candidates(s, true),
         locked = s.slots.filter(x => x.is_locked),
         total = pool.reduce((a, c) => a + c.weight, 0) || 1;
-      return pool.map(c => ({
+      const i = s.slots.findIndex((x, i) => !protectedSlots.has(i) && !x.is_locked && x.is_special_slot);
+      const ids = new Set(i < 0 ? [] : this._replacement_pool(s, i, [], true, s.rarity)[1].map(([id]) => id));
+      const guides = ids.size ? this.candidates(s, true, s.rarity, [false, true]).filter(c => ids.has(c.id)) : [];
+      const guideWeight = guides.reduce((a, c) => a + c.weight, 0) || 1;
+      return pool.concat(guides).map(c => ({
         effect_id: c.id,
         effect_hex: hex(c.id),
         group_key: c.group_key,
@@ -288,7 +297,8 @@
         color_grade: c.color_grade,
         category: c.category,
         weight: c.weight,
-        base_prob_pct: Number((c.weight * 100 / total).toFixed(3)),
+        base_prob_pct: Number((c.weight * 100 / (c.is_special ? guideWeight : total)).toFixed(3)),
+        special: c.is_special,
         star: c.is_star,
         conflicts_with_locked: locked.some(x => this.conflict(x, c))
       })).sort((a, b) => b.star - a.star || b.weight - a.weight || cmp(a.name, b.name) || a.effect_id - b.effect_id);
@@ -306,9 +316,9 @@
     stage_count(g) {
       return this.gd.rarity_roll_rows[g].count;
     }
-    _make_slot(id, roll, g, level, index, extra = 0) {
+    _make_slot(id, roll, g, level, index, extra = 0, slot_flag = 0) {
       const [key, cat, val] = this.normalize_slot(id, roll, value_level(g, level));
-      return new SlotState(key, id, val, roll, cat | (index === 0 ? 64 : 0), extra | this.effects[id].raw_row[26] >> 1 & 4);
+      return new SlotState(key, id, val, roll, cat | (index === 0 ? 64 : 0), extra | this.effects[id].raw_row[26] >> 1 & 4, slot_flag);
     }
     stage_generate(item_id, raw, g, level, revision = 2, calamity_extra = false) {
       revision = revision || 2;
@@ -340,7 +350,8 @@
         prior = [];
       // The discarded last draw still consumes RNG when a grace occupies the last slot.
       for (let i = 0; i < n; i++) {
-        const select = star => this._get_fast_candidates(item_id, g, 59, [star, item_id === CALAMITY && i === 1]).filter(c => caps[c.category] > 0 && !prior.some(p => this.conflict(p, c))).map(c => [c.id, c.weight]);
+        const reqSpecial = item_id === CALAMITY && i === 1;
+        const select = star => this._get_fast_candidates(item_id, g, 59, [star, reqSpecial]).filter(c => caps[c.category] > 0 && !prior.some(p => this.conflict(p, c))).map(c => [c.id, c.weight]);
         let pool = select(stars.has(i));
         if (!pool.length && stars.has(i)) pool = select(false);
         if (!pool.length) throw Error("初始生成槽位 " + i + " 词条池为空");
@@ -349,7 +360,7 @@
           e = this.effects[id];
         prior.push(e);
         caps[e.category]--;
-        if (i < n - start) slots.push(this._make_slot(id, roll, g, level, i));
+        if (i < n - start) slots.push(this._make_slot(id, roll, g, level, i, 0, Number(reqSpecial)));
       }
       if (start) slots.push(this._make_slot(grace, 0, g, level, slots.length, 2));
       if (g === 3) slots.push(new SlotState(0, 1, 0, 0, 0, 132));
@@ -369,7 +380,7 @@
         terrain
       });
     }
-    _replacement_pool(s, target, prior, reveal, g) {
+    _replacement_pool(s, target, prior, reveal, g, allow_special = true) {
       const caps = this.capacities(g),
         used = Array(32).fill(0),
         groups = new Set(prior);
@@ -390,21 +401,22 @@
       }
       const old = s.slots[target]?.effect_id,
         pool = [];
-      for (const c of this.candidates(s, reveal, g)) if (c.id !== old && caps[c.category] > 0 && !groups.has(c.group_key) && !(lo & c.conflict_lo) && !(hi & c.conflict_hi)) pool.push([c.id, c.weight]);
+      const req = allow_special && s.slots[target]?.is_special_slot ? [false, true] : null;
+      for (const c of this.candidates(s, reveal, g, req)) if (c.id !== old && caps[c.category] > 0 && !groups.has(c.group_key) && !(lo & c.conflict_lo) && !(hi & c.conflict_hi)) pool.push([c.id, c.weight]);
       return [target < s.slots.length && this.category_pool(g, used).length > 0, pool];
     }
-    replace_slot(s, target, counter, prior, reveal, g = s.rarity) {
+    replace_slot(s, target, counter, prior, reveal, g = s.rarity, allow_special = true) {
       const [, rng] = reroll_seed(s.seed, g, target, counter, s.slots.map(x => [x.effect_id, x.roll]));
-      const [category, pool] = this._replacement_pool(s, target, prior, reveal, g);
+      const [category, pool] = this._replacement_pool(s, target, prior, reveal, g, allow_special);
       if (category) rng.high_word();
-      return this._make_slot(draw_weighted(pool, rng), this.roll(g, rng), g, s.level, target);
+      return this._make_slot(draw_weighted(pool, rng), this.roll(g, rng), g, s.level, target, 0, s.slots[target]?.slot_flag ?? 0);
     }
     _alternatives(s, counter, first) {
       const prior = [],
         offers = [];
       for (const [i, x] of s.slots.entries()) {
         if (x.is_locked || x.is_grace || x.is_placeholder) continue;
-        const cand = this.replace_slot(s, i, counter, prior, true);
+        const cand = this.replace_slot(s, i, counter, prior, true, s.rarity, !first);
         if (first && cand.is_star) return [[i, cand]];
         offers.push([i, cand]);
         prior.push(cand.group_key);
@@ -588,7 +600,7 @@
       const [mode, terrain] = this.mode_terrain(revision, this.item(item_id).playthrough, seed);
       for (let i = 52; i < 220; i += 24) {
         if (u32(i + 4) === 0xffffffff && !u16(i)) continue;
-        slots.push(new SlotState(u16(i), u32(i + 4), view.getInt32(i + 8, true), raw[i + 12], raw[i + 13], raw[i + 14]));
+        slots.push(new SlotState(u16(i), u32(i + 4), view.getInt32(i + 8, true), raw[i + 12], raw[i + 13], raw[i + 14], u32(i + 20)));
       }
       return new ScrollState({
         item_id,

@@ -88,7 +88,7 @@
         {
           const slots = s.slots.map(x => {
             if (!e.effects[x.effect_id] || x.is_grace || x.is_placeholder) return x;
-            const y = e._make_slot(x.effect_id, x.roll, s.rarity, s.level, 1, x.eff_flags & ~4);
+            const y = e._make_slot(x.effect_id, x.roll, s.rarity, s.level, 1, x.eff_flags & ~4, x.slot_flag);
             return SlotState.from_dict({
               ...y,
               cat_flags: x.cat_flags & 192 | y.category

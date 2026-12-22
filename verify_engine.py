@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import struct
 import sys
 import threading
 import time
@@ -14,7 +15,7 @@ from pathlib import Path
 
 from archive_loader import load_game_data
 from counter_infer import infer_counter
-from planner import TargetSpec, build_effect_catalog, plan_reroll_sequence, scan_reachable
+from planner import TargetSpec, build_effect_catalog, plan_reroll_sequence, scan_reachable, validate_targets
 from scroll_sim import (
     CALAMITY,
     SCROLL_ITEMS,
@@ -174,18 +175,19 @@ def test_value_tiers(engine, catalog):
     base = engine.stage_generate(CALAMITY, 42, 5, 200, 2, True)
     hp = [engine._make_slot(i, 98, 5, 200, 2).to_dict(2, engine) for i in targets[0].effect_ids]
     assert {(s["value"], s["color_grade"]) for s in hp} == {(415, 0), (230, 4)}
-    for limit, expected in ((1, {"体力", "坚忍度"}), (3, {"坚忍度"}), (5, set())):
+    for limit, expected in ((1, [["体力", "坚忍度"]]), (4, [["坚忍度"], ["体力"], ["坚忍度"]]), (5, [[]])):
         result = plan_reroll_sequence(engine, base, targets, max_rounds=limit, locked_slot_indices=[1])
         assert result["found"]
+        assert [sol["downgraded"] for sol in result["solutions"]] == expected
         for sol in result["solutions"]:
-            assert set(sol["downgraded"]) == expected and sol["rounds"] == limit
+            assert sol["rounds"] == limit
             replay = base
             for step in sol["steps"]:
                 assert step["choice"] != 1
                 branch = next(b for b in engine.predict_round(replay)["branches"] if b["choice"] == step["choice"])
                 replay = ScrollState.from_dict(branch["next_state"])
             assert replay.to_dict(engine) == sol["final_state"]
-            assert (sol["target_slots"][0]["value"] > 300) == ("体力" not in expected)
+            assert (sol["target_slots"][0]["value"] > 300) == ("体力" not in sol["downgraded"])
     # A low variant already on the scroll is provisional unless explicitly locked.
     low = targets[1:]
     locked = plan_reroll_sequence(engine, base, low, locked_slot_indices=[4])
@@ -198,9 +200,9 @@ def test_value_tiers(engine, catalog):
 
 def test_maximize_and_painting(engine, catalog):
     targets = {c["name"]: TargetSpec(c["name"], frozenset(c["effect_ids"])) for c in catalog}
-    base = engine.stage_generate(CALAMITY, 1, 5, 200, 2, True)
+    base = engine.stage_generate(CALAMITY, 10, 5, 200, 2, True)
     assert len(base.slots) == 6 and engine.painting_eligible(base)
-    star, damage = targets["精髓并存（忍者）"], targets["武技伤害"]
+    star, damage = targets["武之深奥"], targets["体力"]
 
     def plan(state, wanted, maximize, locked=(1,)):
         result = plan_reroll_sequence(engine, state, wanted, max_rounds=6, beam_width=100,
@@ -210,28 +212,29 @@ def test_maximize_and_painting(engine, catalog):
 
     normal = plan(base, [star, damage], False)
     best = plan(base, [star, damage], True)
-    assert normal["target_slots"][1]["value"] == 126
-    assert best["target_slots"][1]["value"] == 131 and best["target_slots"][1]["max_value"] == 133
+    assert normal["target_slots"][1]["value"] == 408
+    assert best["target_slots"][1]["value"] == 410 and best["target_slots"][1]["max_value"] == 420
     assert best["target_slots"][0]["max_value"] is None
-    assert base.slots[4].effect_id in star.effect_ids and best["target_slots"][0]["slot"] == 2
+    assert base.slots[3].effect_id in star.effect_ids and best["target_slots"][0]["slot"] == 2
     replay = base
     for step in best["steps"]:
         assert step["choice"] != 1
         branch = next(b for b in engine.predict_round(replay)["branches"] if b["choice"] == step["choice"])
         assert branch["next_state"] == step["state_after"]
         replay = ScrollState.from_dict(branch["next_state"])
-    assert [s["round"] for s in best["steps"] if s["painting_success"]] == [5]
+    assert [s["round"] for s in best["steps"] if s["painting_success"]] == [4]
     assert best["steps"][0]["state_after"]["pity"] == 1
     assert not any(s["effect_id"] in star.effect_ids for s in best["steps"][0]["state_after"]["slots"])
     assert replay.slots[2].effect_id in star.effect_ids
     assert len(replay.slots) == 7 and replay.slots[6] == base.slots[5]
     assert replay.flags & 0x20000000 and not engine.painting_eligible(replay)
 
-    locked = plan(base, [star, damage], True, (1, 4))
-    assert all(s["choice"] not in (1, 4) for s in locked["steps"])
-    assert locked["target_slots"][0]["slot"] == 4
+    locked = plan(base, [star, damage], True, (1, 3))
+    assert all(s["choice"] not in (1, 3) for s in locked["steps"])
+    assert locked["target_slots"][0]["slot"] == 3
     assert plan(base, [star], True)["rounds"] == 0
     # Already satisfied numerical goals still merit exploration below the cap.
+    damage = targets["武技伤害"]
     existing = engine.stage_generate(CALAMITY, 5, 5, 200, 2, True)
     assert plan(existing, [damage], False)["rounds"] == 0
     assert plan(existing, [damage], True)["target_slots"][0]["value"] > 127
@@ -250,6 +253,118 @@ def observed_rows(engine, base, state, values=True):
              cand_value=offers.get(i, {}).get("value") if values else None)
         for i, s in enumerate(state.to_dict(engine)["slots"])
     ]
+
+
+def guide_fixture(engine):
+    # SAVEDATA02 inventory slot #1 before the first reroll.
+    state = engine.stage_generate(CALAMITY, 0x13D8B368, 4, 185, 2)
+    entries = [(0xCD84, 95), (0x1FCF, 94), (0xCB25, 95), (0xB9DF, 92), (0x4FA3, 0)]
+    slots = tuple(engine._make_slot(eid, roll, 4, 185, i, 2 if i == 4 else 0, slot_flag=int(i == 1))
+                  for i, (eid, roll) in enumerate(entries))
+    return replace(state, flags=0x06800080, slots=slots)
+
+
+def generator_record():
+    # SAVEDATA02 #39 at c=25. Only the fields used by the simulator are populated.
+    raw = bytearray(232)
+    struct.pack_into("<H4xH4xH1xB", raw, 0, CALAMITY, 200, 25, 2)
+    struct.pack_into("<I4xI", raw, 0x18, 0x2F800080, 485068508)
+    raw[0x30] = 5
+    entries = [(46757, 0x4647, 18, 100, 67, 0), (1074, 0xE2E1, 0, 94, 13, 0),
+               (14097, 0xAB98, 150, 91, 13, 4), (17193, 0x23E8, 150, 94, 13, 4),
+               (3065, 0xA031, 74, 97, 5, 0), (45494, 0xA73D, 408, 95, 20, 0),
+               (57305, 0x0124, 0, 0, 12, 2)]
+    for i, entry in enumerate(entries):
+        struct.pack_into("<H2xIiBBB", raw, 0x34 + i * 24, *entry)
+    return raw
+
+
+def test_guides(engine, catalog):
+    base = guide_fixture(engine)
+    assert base.mode == 87 and engine.weight_slot(base.item_id, base.mode, True) == 62
+    guides = {c["effect_ids"][0] for c in catalog if c["special"]}
+    draw, pool = engine._replacement_pool(base, 1, [], True, 4)
+    assert draw and len(guides) == 9 and {i for i, _ in pool} == guides - {0x1FCF}
+    choice, current, paint = engine.predict_round_fast(base)[-1][1]
+    assert choice == 1 and (current.slots[1].effect_id, current.slots[1].roll) == (0xBA1C, 95)
+    assert (paint.effect_id, paint.roll) == (0xD40A, 84)
+    offer = dict(engine._alternatives(current, 1, False))[1]
+    assert (offer.effect_id, offer.roll) == (0xCF2B, 94)
+
+    assert offer.slot_flag == current.slots[1].slot_flag == 1 and paint.slot_flag == 0
+    second = engine.predict_round_fast(current)[-1][1][1]
+    third = engine.predict_round_fast(second)[-1][1][1]
+    assert (third.slots[1].effect_id, third.slots[1].roll, third.slots[1].slot_flag) == (0x8BDA, 94, 1)
+
+    old_dict = base.to_dict(engine)
+    for slot in old_dict["slots"]:
+        slot.pop("slot_flag")
+        slot.pop("special_slot")
+    legacy = ScrollState.from_dict(old_dict)
+    assert legacy.dedup_key() != base.dedup_key()
+    assert legacy.slots[1].key_tuple() != base.slots[1].key_tuple()
+    assert legacy.slots[1].slot_flag == 0 and not legacy.slots[1].is_special_slot
+    assert not guides.intersection(i for i, _ in engine._replacement_pool(legacy, 1, [], True, 4)[1])
+    assert not any(x["special"] for x in engine.get_theoretical_reroll_pool(legacy))
+    old_offer = engine.replace_slot(legacy, 1, 0, [], True)
+    assert (old_offer.effect_id, old_offer.roll, old_offer.slot_flag) == (0xECD8, 95, 0)
+    raw = generator_record()
+    generated = engine.parse_record_bytes(raw)
+    assert not any(s.is_special_slot for s in generated.slots)
+    for counter, expected in ((24, 0xB748), (25, 0x3A8E)):
+        offer = engine.replace_slot(generated, 1, counter, [], True)
+        assert (offer.effect_id, offer.roll, offer.slot_flag) == (expected, 92, 0)
+    struct.pack_into("<I", raw, 0x34 + 24 + 20, 0x80000000)
+    flagged = engine.parse_record_bytes(raw)
+    assert flagged.slots[1].is_special_slot
+    assert engine.replace_slot(flagged, 1, 25, [], True).slot_flag == 0x80000000
+    assert infer_counter(engine, legacy, observed_rows(engine, legacy, legacy), 0)["matches"]
+
+    first = engine.stage_generate(CALAMITY, 314001683, 4, 185)
+    assert [s.slot_flag for s in first.slots] == [0, 1, 0, 0, 0]
+    assert first.slots[1].effect_id == 0xBA1C
+    ordinary = engine.replace_slot(first, 1, 0, [], True, allow_special=False)
+    assert ordinary.is_star and engine.finalize_first_clear(first).slots[1] == ordinary
+    assert ordinary.is_special_slot and not engine.gd.effects_by_id[ordinary.effect_id].is_special
+    old_first = replace(first, slots=tuple(replace(s, slot_flag=0) for s in first.slots))
+    assert engine.replace_slot(old_first, 1, 0, [], True) == replace(ordinary, slot_flag=0)
+    # Independent generated fixture for the Human Realm -> Ultimate Heart transition.
+    heart = engine.stage_generate(CALAMITY, 268435641, 4, 185)
+    assert heart.slots[1].effect_id == 0xBA1C
+    assert engine.finalize_first_clear(heart).slots[1].effect_id == 0xA146
+
+    targets = {c["name"]: TargetSpec(c["name"], frozenset(c["effect_ids"])) for c in catalog}
+    human = targets["通往人道的指引"]
+    asura = targets["通往修罗道的指引"]
+    for maximize in (False, True):
+        plan = plan_reroll_sequence(engine, base, [asura], max_rounds=2, maximize_values=maximize)
+        assert plan["found"] and plan["solutions"][0]["final_state"]["slots"][1]["effect_id"] == 0xCF2B
+    assert not validate_targets(engine, base, [human], [1])["ok"]
+    assert validate_targets(engine, engine.finalize_first_clear(first), [human])["ok"]
+    assert not validate_targets(engine, legacy, [human])["ok"]
+    assert not validate_targets(engine, base, [human, asura])["ok"]
+    assert validate_targets(engine, current, [human], [1])["warnings"]
+    normal = [targets[n] for n in ("体力", "坚忍度", "体之深奥", "刚之深奥")]
+    assert any("普通目标数量" in msg for msg in validate_targets(engine, base, normal)["errors"])
+    assert not any("普通目标数量" in msg for msg in validate_targets(engine, legacy, normal)["errors"])
+    for locked in ([], [1]):
+        scan = scan_reachable(engine, base, 1, locked_slot_indices=locked)
+        assert sum(x["special"] for x in scan["theoretical_pool"]) == (0 if locked else 8)
+        assert any(x["effect_id"] == 0xBA1C for x in scan["reachable"]) == (not locked)
+
+    rows = observed_rows(engine, base, current, False)
+    retry = observed_rows(engine, base, base, False)
+    assert infer_counter(engine, base, retry, 0)["combos"] == 1
+    retry[1]["retry_same"] = True
+    assert infer_counter(engine, base, retry, 0)["combos"] > 1
+    skipped = engine.predict_round_fast(current)[-1][0][1]
+    follow = {"names": [x["name"] for x in engine.predict_round(skipped)["rerolls"]]}
+    for check in (None, follow):
+        matches = infer_counter(engine, base, rows, 12, check)["matches"]
+        assert len(matches) == 1 and matches[0]["original_counter"] == 1
+        assert matches[0]["counter"] == (2 if check else 1)
+        assert ScrollState.from_dict(matches[0]["state"]).slots == current.slots
+    print("Guide rerolls, painting, first-clear pool, scan, planning and inference passed")
 
 
 def test_inference(engine):
@@ -316,7 +431,7 @@ def test_inference(engine):
         assert len(found) == 1 and found[0]["original_counter"] == 7 and found[0]["counter"] == 8
         loaded = ScrollState.from_dict(found[0]["state"])
         assert loaded.slots == after.slots and loaded.flags == after.flags and loaded.counter == 8
-        follow["names"][0] = base.to_dict(engine)["slots"][0]["name"]
+        follow["names"][0] = base.to_dict(engine)["slots"][1]["name"]
         assert not infer_counter(engine, base, before, 200, follow)["matches"]
     for changes in ({"cand_name": ""}, {"value": 999999}, {"base_index": None}, {"effect_name": rows[2]["effect_name"]}):
         invalid = [dict(r) for r in rows]
@@ -390,6 +505,7 @@ def main():
     test_real_captured_fixtures(engine)
     catalog = test_scanner_and_planner(engine)
     test_http_server(engine, catalog)
+    test_guides(engine, catalog)
     test_inference(engine)
     test_value_tiers(engine, catalog)
     test_maximize_and_painting(engine, catalog)

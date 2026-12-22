@@ -22,8 +22,6 @@ def build_effect_catalog(engine: ScrollEngine) -> List[Dict[str, object]]:
     by_name: Dict[str, List[int]] = defaultdict(list)
     for eid in engine.gd.scroll_effect_ids:
         eff = engine.gd.effects_by_id[eid]
-        if eff.is_special:
-            continue
         by_name[eff.name].append(eid)
 
     catalog: List[Dict[str, object]] = []
@@ -36,6 +34,7 @@ def build_effect_catalog(engine: ScrollEngine) -> List[Dict[str, object]]:
                 "effect_ids": ids,
                 "effect_hexes": [f"0x{i:04X}" for i in ids],
                 "star": first.is_star,
+                "special": bool(first.is_special),
                 "category": first.category,
                 "weights": list(first.scroll_weights),
                 "group_keys": sorted({engine.gd.effects_by_id[i].group_key for i in ids}),
@@ -51,7 +50,7 @@ def build_effect_catalog(engine: ScrollEngine) -> List[Dict[str, object]]:
                 ],
             }
         )
-    catalog.sort(key=lambda x: (-int(x["star"]), str(x["name"])))
+    catalog.sort(key=lambda x: (x["special"], -int(x["star"]), str(x["name"])))
     return catalog
 
 
@@ -94,7 +93,8 @@ def validate_targets(
 
     col = engine.weight_slot(state.item_id, state.mode, True)
     pool_cands = engine._get_fast_candidates(state.item_id, state.rarity, col, None)
-    pool_by_id = {c.effect_id: c for c in pool_cands}
+    guides = engine._get_fast_candidates(state.item_id, state.rarity, col, (False, True))
+    pool_by_id = {c.effect_id: c for c in (*pool_cands, *guides)}
 
     user_locked = _resolve_user_locked(engine, state, locked_slot_indices)
     effective_locked_pairs = [
@@ -134,27 +134,28 @@ def validate_targets(
                 out.append((i, s))
         return out
 
-    rerollable_now = sum(
-        1
+    free = [
+        s
         for i, s in enumerate(state.slots)
         if (not s.is_locked)
         and (i not in user_locked)
         and (not s.is_placeholder)
         and (not (s.is_grace or (lock_grace and _is_grace_slot(engine, s))))
-    )
-    future_painting = 1 if engine.painting_eligible(state) else 0
-    max_target_slots = rerollable_now + future_painting
-
-    satisfied_by_locked = 0
-    for t in targets:
-        if _matching_locked(t) is not None:
-            satisfied_by_locked += 1
-
-    unmet_targets = len(targets) - satisfied_by_locked
+    ]
+    special_rerollable_now = sum(s.is_special_slot for s in free)
+    normal_rerollable_now = len(free) - special_rerollable_now
+    future_painting = int(engine.painting_eligible(state))
+    max_target_slots = normal_rerollable_now + future_painting
+    unmet = [t for t in targets if _matching_locked(t) is None]
+    special_need = sum(any(engine.gd.effects_by_id[eid].is_special for eid in t.effect_ids
+                           if eid in engine.gd.effects_by_id) for t in unmet)
+    if special_need > special_rerollable_now:
+        errors.append(f"指引目标 ({special_need}) 超过未锁定指引槽数量 ({special_rerollable_now})。请取消锁槽2或更换战界绘卷。")
+    unmet_targets = len(unmet) - special_need
     if unmet_targets > max_target_slots:
         locked_note = f"，已额外锁定 {len(user_locked)} 个槽位" if user_locked else ""
         errors.append(
-            f"待洗目标数量 ({unmet_targets}) 超过可用可洗词条槽位上限 ({max_target_slots}，当前可洗 {rerollable_now} + 可添画 {future_painting}{locked_note})。"
+            f"待洗普通目标数量 ({unmet_targets}) 超过可用可洗词条槽位上限 ({max_target_slots}，当前可洗 {normal_rerollable_now} + 可添画 {future_painting}{locked_note})。"
         )
 
     caps = engine.capacities(state.rarity)
@@ -171,7 +172,7 @@ def validate_targets(
                 warnings.append(f"「{t.label}」已由{_slot_label(*matched_locked)}满足。")
             else:
                 errors.append(
-                    f"「{t.label}」不在当前绘卷的洗词条候选池中（可能仅限战界初生词条或当前稀有度不可洗）。"
+                    f"「{t.label}」不在当前绘卷的洗词条候选池中（请核对绘卷类型和稀有度）。"
                 )
             valid_options_per_target.append([])
             continue
@@ -417,6 +418,7 @@ def scan_reachable(
                 "effect_hex": f"0x{eid:04X}",
                 "name": eff.name if eff else f"0x{eid:04X}",
                 "star": bool(eff.is_star) if eff else False,
+                "special": bool(eff and eff.is_special),
                 "color_grade": eff.color_grade if eff else 0,
                 "category": eff.category if eff else 0,
                 "earliest_round": rnd,
@@ -437,7 +439,7 @@ def scan_reachable(
         )
     )
 
-    theoretical = engine.get_theoretical_reroll_pool(initial_state)
+    theoretical = engine.get_theoretical_reroll_pool(initial_state, init_locked)
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
 
     return {
@@ -465,7 +467,7 @@ def _target_values(engine: ScrollEngine, state: ScrollState, targets: Sequence[T
     lower, maxima = set(), {}
     for target in targets:
         effects = [engine.gd.effects_by_id.get(i) for i in target.effect_ids]
-        if any(not e or e.is_star for e in effects):
+        if any(not e or e.is_star or e.is_special for e in effects):
             continue
         if len({e.name for e in effects}) != 1:
             continue
@@ -555,6 +557,11 @@ def plan_reroll_sequence(
         col = engine.weight_slot(initial_state.item_id, initial_state.mode, reveal)
         available.update(c.effect_id for c in engine._get_fast_candidates(
             initial_state.item_id, initial_state.rarity, col, None))
+    if any(i not in init_locked and not s.is_locked and s.is_special_slot
+           for i, s in enumerate(initial_state.slots)):
+        col = engine.weight_slot(initial_state.item_id, initial_state.mode, True)
+        available.update(c.effect_id for c in engine._get_fast_candidates(
+            initial_state.item_id, initial_state.rarity, col, (False, True)))
     lower, maxima = _target_values(engine, initial_state, targets, available)
     initial, drops0, r0 = _match_targets_on_state(initial_state.slots, targets, lower)
     forced = {t for i, t in initial.items() if initial_state.slots[i].effect_id in lower

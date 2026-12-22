@@ -259,7 +259,7 @@ def create_app_handler(engine: ScrollEngine, catalog: List[Dict[str, object]]):
                             star_bit = (eff.raw_row[32] >> 1) & 4
                             cat_flags = (s.cat_flags & 0xC0) | (cat & 0x3F)
                             eff_flags = (s.eff_flags & ~0x04) | star_bit
-                            fixed_slots.append(SlotState(gk, s.effect_id, val, s.roll, cat_flags, eff_flags))
+                            fixed_slots.append(SlotState(gk, s.effect_id, val, s.roll, cat_flags, eff_flags, s.slot_flag))
                         else:
                             fixed_slots.append(s)
                     new_state = ScrollState(**{**state.__dict__, "slots": tuple(fixed_slots)})

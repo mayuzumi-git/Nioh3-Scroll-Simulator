@@ -222,6 +222,11 @@ class SlotState:
     roll: int
     cat_flags: int    # byte +0x0D: bit 6 (0x40) locked, low 6 bits category
     eff_flags: int    # byte +0x0E: bit 1 (0x02) grace, bit 2 (0x04) star, bit 7 (0x80) placeholder/incomplete
+    slot_flag: int = 0  # u32 +0x14, independent of the current effect's flags
+
+    @property
+    def is_special_slot(self) -> bool:
+        return self.slot_flag != 0
 
     @property
     def is_locked(self) -> bool:
@@ -251,8 +256,8 @@ class SlotState:
     def metadata_u32(self) -> int:
         return (self.roll & 0xFF) | ((self.cat_flags & 0xFF) << 8) | ((self.eff_flags & 0xFF) << 16)
 
-    def key_tuple(self) -> Tuple[int, int, int, int, int]:
-        return (self.effect_id, self.roll, self.value, self.cat_flags, self.eff_flags)
+    def key_tuple(self) -> Tuple[int, int, int, int, int, int]:
+        return (self.effect_id, self.roll, self.value, self.cat_flags, self.eff_flags, self.slot_flag)
 
     def to_dict(self, slot_index: int, engine: "ScrollEngine") -> Dict[str, object]:
         eff = engine.gd.effects_by_id.get(self.effect_id)
@@ -274,6 +279,8 @@ class SlotState:
             "category": self.category,
             "cat_flags": self.cat_flags,
             "eff_flags": self.eff_flags,
+            "slot_flag": self.slot_flag,
+            "special_slot": self.is_special_slot,
             "locked": self.is_locked,
             "grace": self.is_grace,
             "grace_effect": bool(eff.is_grace) if eff else self.is_grace,
@@ -306,7 +313,7 @@ class ScrollState:
             self.rarity,
             self.pity,
             self.flags & 0x30000000,
-            tuple((s.effect_id, s.roll, s.cat_flags & 0x7F, s.eff_flags) for s in self.slots),
+            tuple((s.effect_id, s.roll, s.cat_flags & 0x7F, s.eff_flags, s.slot_flag) for s in self.slots),
         )
 
     def to_dict(self, engine: "ScrollEngine") -> Dict[str, object]:
@@ -350,6 +357,7 @@ class ScrollState:
                 roll=int(s["roll"]),
                 cat_flags=int(s["cat_flags"]),
                 eff_flags=int(s["eff_flags"]),
+                slot_flag=int(s.get("slot_flag", 0)),
             )
             for s in data["slots"]
         )
@@ -610,7 +618,7 @@ class ScrollEngine:
         self._fast_pool_cache[key] = out
         return out
 
-    def get_theoretical_reroll_pool(self, state: ScrollState) -> List[Dict[str, object]]:
+    def get_theoretical_reroll_pool(self, state: ScrollState, locked=()) -> List[Dict[str, object]]:
         """All effects in the legal reroll pool for this scroll's reveal weight column."""
         col = self.weight_slot(state.item_id, state.mode, True)
         cands = self._get_fast_candidates(state.item_id, state.rarity, col, None)
@@ -623,8 +631,17 @@ class ScrollEngine:
             locked_hi |= hi
 
         total_w = sum(c.weight for c in cands) or 1
+        guides = []
+        for i, slot in enumerate(state.slots):
+            if i not in locked and not slot.is_locked and slot.is_special_slot:
+                _, pool = self._replacement_pool(state, i, [], True, state.rarity)
+                ids = {eid for eid, _ in pool}
+                guides = [c for c in self._get_fast_candidates(state.item_id, state.rarity, col, (False, True))
+                          if c.effect_id in ids]
+                break
+        guide_weight = sum(c.weight for c in guides) or 1
         out: List[Dict[str, object]] = []
-        for c in cands:
+        for c in (*cands, *guides):
             eff = self.gd.effects_by_id[c.effect_id]
             conflict_locked = (
                 c.group_key in locked_groups
@@ -640,7 +657,8 @@ class ScrollEngine:
                     "color_grade": eff.color_grade,
                     "category": c.category,
                     "weight": c.weight,
-                    "base_prob_pct": round(c.weight * 100.0 / total_w, 3),
+                    "base_prob_pct": round(c.weight * 100.0 / (guide_weight if c.is_special else total_w), 3),
+                    "special": c.is_special,
                     "star": c.is_star,
                     "conflicts_with_locked": conflict_locked,
                 }
@@ -661,7 +679,8 @@ class ScrollEngine:
         return u32_at(self.gd.rarity_roll_rows[grade], 76)
 
     def _make_slot(
-        self, effect_id: int, roll_val: int, grade: int, level: int, slot_index: int, extra_flags: int = 0
+        self, effect_id: int, roll_val: int, grade: int, level: int, slot_index: int, extra_flags: int = 0,
+        slot_flag: int = 0,
     ) -> SlotState:
         gkey, cat, val = self.normalize_slot(effect_id, roll_val, value_level(grade, level))
         eff = self.gd.effects_by_id[effect_id]
@@ -675,6 +694,7 @@ class ScrollEngine:
             roll=roll_val,
             cat_flags=cat_flags,
             eff_flags=eff_flags,
+            slot_flag=slot_flag,
         )
 
     def stage_generate(
@@ -755,7 +775,7 @@ class ScrollEngine:
             prior_hi |= eff.conflict_hi
             caps[eff.category] -= 1
             if i < n - start:
-                out.append(self._make_slot(eid, rv, rarity, level, i, 0))
+                out.append(self._make_slot(eid, rv, rarity, level, i, slot_flag=int(req_special)))
 
         if grace_id is not None:
             out.append(self._make_slot(grace_id, 0, rarity, level, len(out), 2))
@@ -795,6 +815,7 @@ class ScrollEngine:
         prior_groups: Sequence[int],
         reveal: bool,
         grade_override: Optional[int] = None,
+        allow_special: bool = True,
     ) -> SlotState:
         grade = grade_override if grade_override is not None else state.rarity
         slots = state.slots
@@ -805,15 +826,17 @@ class ScrollEngine:
         ]
         _, rng = reroll_seed(state.seed, grade, target, counter, entries)
 
-        category_draw, pool = self._replacement_pool(state, target, prior_groups, reveal, grade)
+        category_draw, pool = self._replacement_pool(state, target, prior_groups, reveal, grade, allow_special)
         if category_draw:
             rng.high_word()
         eid = draw_weighted(pool, rng)
         rv = self.roll(grade, rng)
-        return self._make_slot(eid, rv, grade, state.level, target, 0)
+        flag = slots[target].slot_flag if target < n else 0
+        return self._make_slot(eid, rv, grade, state.level, target, slot_flag=flag)
 
     def _replacement_pool(
-        self, state: ScrollState, target: int, prior_groups: Sequence[int], reveal: bool, grade: int
+        self, state: ScrollState, target: int, prior_groups: Sequence[int], reveal: bool, grade: int,
+        allow_special: bool = True,
     ) -> Tuple[bool, List[Tuple[int, int]]]:
         slots = state.slots
         n = len(slots)
@@ -847,7 +870,8 @@ class ScrollEngine:
 
         col = self.weight_slot(state.item_id, state.mode, reveal)
         old_id = slots[target].effect_id if target < n else None
-        cands = self._get_fast_candidates(state.item_id, grade, col, None)
+        req = (False, True) if allow_special and target < n and slots[target].is_special_slot else None
+        cands = self._get_fast_candidates(state.item_id, grade, col, req)
         pool: List[Tuple[int, int]] = []
         for c in cands:
             if (
@@ -867,7 +891,7 @@ class ScrollEngine:
         for i, s in enumerate(state.slots):
             if s.is_locked or s.is_grace or s.is_placeholder:
                 continue
-            cand = self.replace_slot(state, i, counter, prior_groups, True)
+            cand = self.replace_slot(state, i, counter, prior_groups, True, allow_special=not first)
             prior_groups.append(cand.group_key)
             out.append((i, cand))
             if first and cand.is_star:
@@ -942,7 +966,7 @@ class ScrollEngine:
             slots = list(state.slots)
             old = slots[id1_idx]
             slots[id1_idx] = SlotState(
-                old.group_key, old.effect_id, old.value, min(old.roll + 1, 255), old.cat_flags, old.eff_flags
+                old.group_key, old.effect_id, old.value, min(old.roll + 1, 255), old.cat_flags, old.eff_flags, old.slot_flag
             )
             new_state = ScrollState(**{**state.__dict__, "slots": tuple(slots)})
             return new_state, {
@@ -982,7 +1006,7 @@ class ScrollEngine:
                 new_roll = self.roll(5, brng)
                 if new_roll > s.roll:
                     _, _, new_val = self.normalize_slot(s.effect_id, new_roll, vlev)
-                    slots[i] = SlotState(s.group_key, s.effect_id, new_val, new_roll, s.cat_flags, s.eff_flags)
+                    slots[i] = SlotState(s.group_key, s.effect_id, new_val, new_roll, s.cat_flags, s.eff_flags, s.slot_flag)
 
         new_state = ScrollState(
             item_id=state.item_id,
@@ -1211,7 +1235,7 @@ class ScrollEngine:
             eff_flags = raw[off + 14]
             if eid == EMPTY_EFFECT_ID and gkey == 0:
                 continue
-            slots.append(SlotState(gkey, eid, val, roll, cat_flags, eff_flags))
+            slots.append(SlotState(gkey, eid, val, roll, cat_flags, eff_flags, u32_at(raw, off + 20)))
         return ScrollState(
             item_id=item_id,
             seed=seed,

@@ -870,6 +870,14 @@ function getEffectConflict(catItem) {
   const cur = currentEntry();
   if (cur && cur.state && Array.isArray(cur.state.slots)) {
     const protectedSlots = cur.state.slots.filter((s) => s.locked || LOCKED_SLOTS.has(s.slot));
+    if (catItem.special) {
+      const hit = protectedSlots.find(s => catItem.effect_ids.includes(s.effect_id));
+      if (hit) return { kind: "satisfied", text: `已在槽${hit.slot + 1}` };
+      const guides = cur.state.slots.filter(s => s.special_slot && s.rerollable);
+      if (!guides.some(s => !LOCKED_SLOTS.has(s.slot))) {
+        return { kind: "conflict", text: guides.length ? "需取消锁槽2指引" : "仅战界绘卷的可洗指引槽能洗出指引" };
+      }
+    }
     for (const s of protectedSlots) {
       const slotVec = {
         group_key: s.group_key,
@@ -959,7 +967,7 @@ function renderEffectDropdown() {
   $("effectSelect").innerHTML = list.map((c) => {
     const conf = getEffectConflict(c);
     const prefix = conf ? (conf.kind === "conflict" ? "[冲突] " : "[已有] ") : "";
-    return `<option value="${esc(c.name)}">${prefix}${c.star ? '★ ' : ''}${esc(c.name)}</option>`;
+    return `<option value="${esc(c.name)}">${prefix}${c.special ? '[指引] ' : c.star ? '★ ' : ''}${esc(c.name)}</option>`;
   }).join("");
   if (prevVal && list.some((c) => c.name === prevVal)) {
     $("effectSelect").value = prevVal;
@@ -1013,7 +1021,7 @@ function renderSelectedTargets() {
     const tip = conf ? ` title="${esc(conf.text)}"` : "";
     return `
       <span class="target-pill ${isConf ? 'conflict' : ''}"${tip}>
-        ${t.star ? '★' : ''} ${esc(t.name)}${isConf ? ` (${esc(conf.text)})` : ''}
+        ${c?.special ? '[指引]' : t.star ? '★' : ''} ${esc(t.name)}${isConf ? ` (${esc(conf.text)})` : ''}
         <button type="button" class="rm" aria-label="移除${esc(t.name)}" onclick="toggleTargetByName('${esc(t.name)}')">×</button>
       </span>
     `;
@@ -1055,9 +1063,9 @@ function highlightName(index) {
 
 function openNames(input, filter = "") {
   closeNames();
-  const names = META.effect_catalog.map(x => x.name);
-  const index = input.closest(".infer-line")?.dataset.index;
+  const index = input.closest("[data-index]")?.dataset.index;
   const initial = inferBase.slots[index];
+  const names = META.effect_catalog.filter(x => !!x.special === !!initial?.special_slot).map(x => x.name);
   if (input.name === "effect_name" && initial && !names.includes(initial.name)) names.unshift(initial.name);
   const choices = names.filter(name => name.includes(filter.trim()));
   if (!choices.length || (filter && choices.length === 1 && choices[0] === filter)) return;
@@ -1148,6 +1156,7 @@ function showFollowup(enabled) {
       const name = row.querySelector('[name="effect_name"]');
       if (!name?.value.trim()) continue;
       const label = document.createElement("label");
+      label.dataset.index = row.dataset.index;
       label.innerHTML = `槽 ${i+1} · ${esc(name.value.trim())}<input data-names placeholder="下一轮候选">`;
       list.append(label);
     }
@@ -1602,7 +1611,7 @@ function renderSim() {
     const cls = s.star ? "star" : (s.grace ? "grace" : "");
     const badges = [];
     if (s.locked) badges.push('<span class="badge badge-blue">固定</span>');
-    if (s.special) badges.push('<span class="badge badge-gold">指引</span>');
+    if (s.special || s.special_slot) badges.push(`<span class="badge badge-gold">${s.special_slot ? '指引槽' : '指引 · 普通槽'}</span>`);
     if (s.grace) badges.push('<span class="badge badge-purple">恩宠</span>');
     if (s.star) badges.push('<span class="badge badge-gold">★</span>');
     if (s.placeholder) badges.push('<span class="badge badge-gray">杰作</span>');
@@ -1668,7 +1677,7 @@ function renderSim() {
 }
 
 function updatePlanLockControls(st) {
-  const scrollKey = `${st.item_id}|${st.seed}|${st.counter}|${st.slots.map(s => s.effect_id).join(",")}`;
+  const scrollKey = `${st.item_id}|${st.seed}|${st.counter}|${st.slots.map(s => `${s.effect_id}:${s.slot_flag}`).join(",")}`;
   const slot2 = st.slots.find((s) => s.slot === 1);
   const graceSlot = st.slots.find((s) => s.grace || s.grace_effect);
 
@@ -1677,7 +1686,7 @@ function updatePlanLockControls(st) {
     const prevBase = LAST_LOCK_SCROLL_KEY ? LAST_LOCK_SCROLL_KEY.split("|").slice(0, 2).join("|") : null;
     if (baseKey !== prevBase) {
       LOCKED_SLOTS = new Set();
-      if (slot2 && slot2.special) LOCKED_SLOTS.add(1);
+      if (slot2 && (slot2.special || slot2.special_slot)) LOCKED_SLOTS.add(1);
       $("planLockGrace").checked = true;
     } else {
       LOCKED_SLOTS = new Set([...LOCKED_SLOTS].filter((i) => {
@@ -1691,7 +1700,7 @@ function updatePlanLockControls(st) {
   $("planLockSlot2").checked = Boolean(slot2 && !slot2.locked && !slot2.grace && !slot2.grace_effect && !slot2.placeholder && LOCKED_SLOTS.has(1));
   $("planLockSlot2").disabled = !slot2 || slot2.locked || slot2.grace || slot2.grace_effect || slot2.placeholder;
   $("planLockSlot2Label").innerHTML = slot2
-    ? `锁槽2: <b>${esc(slot2.name)}</b> ${slot2.special ? '<span class="badge badge-gold">指引</span>' : ''}`
+    ? `锁槽2: <b>${esc(slot2.name)}</b> ${slot2.special_slot ? '<span class="badge badge-gold">指引槽</span>' : slot2.special ? '<span class="badge badge-gold">指引 · 普通槽</span>' : ''}`
     : "锁槽2: 无";
 
   $("planLockGraceLabel").innerHTML = graceSlot
@@ -1741,7 +1750,7 @@ function renderPlanLockChips() {
       return `<button class="chip ${lockGrace ? 'selected' : ''}" onclick="toggleUserLockSlot(${s.slot})">${lockGrace ? '🔒 ' : ''}槽${s.slot + 1} ${esc(s.name)}</button>`;
     }
     const locked = LOCKED_SLOTS.has(s.slot);
-    return `<button class="chip ${locked ? 'selected' : ''}" onclick="toggleUserLockSlot(${s.slot})">${locked ? '🔒 ' : ''}槽${s.slot + 1} ${esc(s.name)}${s.special ? ' [指引]' : ''}</button>`;
+    return `<button class="chip ${locked ? 'selected' : ''}" onclick="toggleUserLockSlot(${s.slot})">${locked ? '🔒 ' : ''}槽${s.slot + 1} ${esc(s.name)}${s.special_slot ? ' [指引槽]' : s.special ? ' [指引 · 普通槽]' : ''}</button>`;
   }).join("");
 }
 
@@ -1938,7 +1947,7 @@ function renderScanTable() {
   const rows = LAST_SCAN.reachable.filter((x) => (!starOnly || x.star) && (!q || x.name.toLowerCase().includes(q)));
   $("scanTableBody").innerHTML = rows.map((x) => `
     <tr class="${x.star ? 'star-row' : ''}">
-      <td>${x.star ? '★' : ''}</td>
+      <td>${x.special ? '[指引]' : x.star ? '★' : ''}</td>
       <td>${effectName(x)}</td>
       <td>R${x.earliest_round}</td>
       <td>${esc(x.source)}</td>
@@ -1952,7 +1961,7 @@ function renderTheoPool() {
   if (!LAST_SCAN) return;
   $("theoPoolBody").innerHTML = LAST_SCAN.theoretical_pool.map((x) => `
     <tr class="${x.star ? 'star-row' : ''}">
-      <td>${x.star ? '★' : ''}</td>
+      <td>${x.special ? '[指引]' : x.star ? '★' : ''}</td>
       <td>${effectName(x)}</td>
       <td>${x.category}</td>
       <td class="mono">${x.weight}</td>

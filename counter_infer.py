@@ -40,11 +40,15 @@ def _parse_rows(engine, base, rows):
         raise ValueError("请按初始槽位顺序填写，添画只能在恩宠前新增一次。")
 
     grade = base.rarity
-    by_name = defaultdict(set)
+    normal_by_name = defaultdict(set)
+    special_by_name = defaultdict(set)
+    for eff in engine._scroll_rows:
+        if eff.is_special:
+            special_by_name[eff.name].add(eff.id)
     for reveal in (True, False):
         col = engine.weight_slot(base.item_id, base.mode, reveal)
         for c in engine._get_fast_candidates(base.item_id, grade, col, None):
-            by_name[engine.gd.effects_by_id[c.effect_id].name].add(c.effect_id)
+            normal_by_name[engine.gd.effects_by_id[c.effect_id].name].add(c.effect_id)
     rolls = sorted({engine.roll_from_indices(grade, j, k) for j in range(46) for k in range(46)})
     options, observations = [], {}
     for i, (index, row) in enumerate(zip(order, rows)):
@@ -62,25 +66,24 @@ def _parse_rows(engine, base, rows):
             continue
         if not cand and (not observations or cv is not None):
             raise ValueError(label + " 请填写本轮候选词条。")
+        by_name = special_by_name if initial and initial["special_slot"] else normal_by_name
         if cand and cand not in by_name:
             raise ValueError(label + " 候选词条不在该绘卷词条池中，请从列表选择。")
         observations[i] = (by_name.get(cand), cv)
         same_name = original is not None and initial["name"] == name
-        if same_name and (initial["special"] or (value is None and not row.get("retry_same"))):
-            if value not in (None, original.value):
-                raise ValueError(label + " 当前数值不符，请核对或留空。")
+        if same_name and value is None and not row.get("retry_same"):
             options.append([[original]])
             continue
-        if name not in by_name:
+        if not same_name and name not in by_name:
             raise ValueError(label + " 当前词条无效，请从列表选择。")
         variants = []
-        ids = set(by_name[name])
+        ids = set(by_name.get(name, ()))
         if same_name:
             ids.add(original.effect_id)
         for eid in sorted(ids):
             slots = []
             for roll in rolls:
-                slot = engine._make_slot(eid, roll, grade, base.level, i)
+                slot = engine._make_slot(eid, roll, grade, base.level, i, slot_flag=original.slot_flag if original else 0)
                 if original and eid == original.effect_id:
                     slot = replace(original, value=slot.value, roll=roll)
                 if value is None or slot.value == value:
@@ -98,7 +101,7 @@ def _parse_rows(engine, base, rows):
         for j in range(i):
             if all(_conflict(engine, a[0], b[0]) for a in variants for b in options[j]):
                 raise ValueError(f"槽位 {i+1} 当前词条与槽位 {j+1} 重复或互斥，请核对。")
-    return options, observations, order
+    return options, observations, order, normal_by_name, special_by_name
 
 
 def _conflict(engine, a, b):
@@ -186,7 +189,7 @@ def infer_counter(engine: ScrollEngine, base: ScrollState, rows, max_counter=100
     limit = _number(max_counter, "最大洗练次数", 0, 65535)
     if limit is None:
         raise ValueError("请填写最大洗练次数。")
-    options, observed, order = _parse_rows(engine, base, rows)
+    options, observed, order, normal_by_name, special_by_name = _parse_rows(engine, base, rows)
     added = None in order
     painting = ""
     next_names = {}
@@ -196,17 +199,21 @@ def infer_counter(engine: ScrollEngine, base: ScrollState, rows, max_counter=100
         painting = str(followup.get("painting") or "").strip()
         if painting and (added or not engine.painting_eligible(base)):
             raise ValueError("这张绘卷不能再次添画。")
-        valid = {eff.name for eff in engine._scroll_rows if not eff.is_special}
-        if painting and painting not in valid:
+        next_order = order.copy()
+        if painting and painting not in normal_by_name:
             raise ValueError("请从列表中选择实际添画的词条。")
         indices = list(observed)
         if painting:
             at = next((i for i, s in enumerate(base.slots) if s.is_grace), len(base.slots))
+            next_order.insert(at, None)
             indices = sorted([i + (i >= at) for i in indices] + [at])
         if len(indices) != len(followup["names"]):
             raise ValueError("下一轮槽位数量不符，请检查是否触发添画。")
         for i, name in zip(indices, followup["names"]):
             name = str(name or "").strip()
+            index = next_order[i]
+            special = index is not None and base.slots[index].is_special_slot
+            valid = special_by_name if special else normal_by_name
             if name and name not in valid:
                 raise ValueError(f"下一轮槽位 {i+1} 候选无效，请从列表选择。")
             if name:
