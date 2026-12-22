@@ -95,6 +95,7 @@ def main() -> None:
     add_scroll_args(p_plan)
     p_plan.add_argument("--targets", nargs="+", required=True, help="目标词条名称或 0xID 列表")
     p_plan.add_argument("--max-rounds", type=int, default=12)
+    p_plan.add_argument("--maximize-values", action="store_true", help="追求极限，优先提高目标数值")
     p_plan.add_argument("--beam", type=int, default=350)
     p_plan.add_argument("--lock-slot2", action="store_true", help="锁定槽位2（保留三界六道指引）")
     p_plan.add_argument("--lock-slots", nargs="*", type=int, default=[], help="额外锁定的槽位号（1起始）")
@@ -153,6 +154,7 @@ def main() -> None:
             targets,
             max_rounds=args.max_rounds,
             beam_width=args.beam,
+            maximize_values=args.maximize_values,
             locked_slot_indices=locked_indices,
             lock_grace=not args.no_lock_grace,
         )
@@ -168,7 +170,13 @@ def main() -> None:
                 print(f"最佳部分方案: 命中 {bp['matched_count']}/{len(targets)} 个目标（{bp['rounds']} 轮）")
             sys.exit(1)
         sol = res["solutions"][0]
-        print(f"找到最短方案: {sol['rounds']} 轮 | 命中 {sol['matched_count']}/{len(targets)} | 耗时 {res['elapsed_ms']} ms")
+        if args.maximize_values:
+            for slot in sol["target_slots"]:
+                if slot["max_value"]:
+                    print(f"{slot['name']} {slot['value']} / {slot['max_value']}")
+        if sol["downgraded"]:
+            print("本次搜索降档目标：" + "、".join(sol["downgraded"]))
+        print(f"找到方案: {sol['rounds']} 轮 | 命中 {sol['matched_count']}/{len(targets)} | 耗时 {res['elapsed_ms']} ms")
         for st in sol["steps"]:
             extra = f" | 添画+{st['painting_effect']['name']}({st['painting_effect']['roll']}%)" if st["painting_effect"] else ""
             if st["chosen_effect"]:

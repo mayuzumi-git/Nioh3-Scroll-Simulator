@@ -7,7 +7,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
-from scroll_sim import ScrollEngine, ScrollState, SlotState, u32_at
+from scroll_sim import ScrollEngine, ScrollState, SlotState, u32_at, value_level
 
 
 @dataclass(frozen=True)
@@ -39,6 +39,16 @@ def build_effect_catalog(engine: ScrollEngine) -> List[Dict[str, object]]:
                 "category": first.category,
                 "weights": list(first.scroll_weights),
                 "group_keys": sorted({engine.gd.effects_by_id[i].group_key for i in ids}),
+                "variants": [
+                    {
+                        "effect_id": i,
+                        "group_key": engine.gd.effects_by_id[i].group_key,
+                        "category": engine.gd.effects_by_id[i].category,
+                        "conflict_lo": engine.gd.effects_by_id[i].conflict_lo,
+                        "conflict_hi": engine.gd.effects_by_id[i].conflict_hi,
+                    }
+                    for i in ids
+                ],
             }
         )
     catalog.sort(key=lambda x: (-int(x["star"]), str(x["name"])))
@@ -407,6 +417,7 @@ def scan_reachable(
                 "effect_hex": f"0x{eid:04X}",
                 "name": eff.name if eff else f"0x{eid:04X}",
                 "star": bool(eff.is_star) if eff else False,
+                "color_grade": eff.color_grade if eff else 0,
                 "category": eff.category if eff else 0,
                 "earliest_round": rnd,
                 "best_roll": int(info["best_roll"]),
@@ -446,28 +457,55 @@ def scan_reachable(
     }
 
 
-def _match_targets_on_state(
-    slots: Sequence[SlotState], targets: Sequence[TargetSpec]
-) -> Tuple[int, List[int], int]:
-    """Return (matched_count, matched_slot_indices, roll_sum_of_matched)."""
-    used_slots: Set[int] = set()
-    matched_slots: List[int] = []
+def _target_values(engine: ScrollEngine, state: ScrollState, targets: Sequence[TargetSpec], available: Set[int]):
+    """Rank same-name numerical variants by simulator values, independently of color."""
+    level = value_level(state.rarity, state.level)
+    row = engine.gd.rarity_roll_rows[state.rarity]
+    lo, hi = u32_at(row, 28), u32_at(row, 32)
+    lower, maxima = set(), {}
+    for target in targets:
+        effects = [engine.gd.effects_by_id.get(i) for i in target.effect_ids]
+        if any(not e or e.is_star for e in effects):
+            continue
+        if len({e.name for e in effects}) != 1:
+            continue
+        # Compare identical rolls. Equal curves (including non-numerical effects)
+        # remain interchangeable. A higher maximum wins, then the average.
+        scores, possible = {}, set()
+        for eff in effects:
+            values = [engine.normalize_slot(eff.id, r, level)[2]
+                      for r in range(max(lo, target.min_roll), hi + 1)]
+            if values:
+                scores[eff.id] = (max(values), sum(values))
+                if eff.id in available:
+                    possible.update(values)
+        if scores:
+            best = max(scores.values())
+            lower.update(i for i, score in scores.items() if score < best)
+        if len(possible) > 1 and max(possible) > 0:
+            maxima[target] = max(possible)
+    return lower, maxima
+
+
+def _match_targets_on_state(slots, targets, lower):
+    """Map each matched slot to its target, preferring the stronger version."""
+    matched = {}
     roll_sum = 0
+    drops = 0
     for t in targets:
-        best_idx = -1
-        best_roll = -1
-        for i, s in enumerate(slots):
-            if i in used_slots:
+        best = None
+        for i, slot in enumerate(slots):
+            if i in matched or slot.effect_id not in t.effect_ids or slot.roll < t.min_roll:
                 continue
-            if s.effect_id in t.effect_ids and s.roll >= t.min_roll:
-                if s.roll > best_roll:
-                    best_roll = s.roll
-                    best_idx = i
-        if best_idx >= 0:
-            used_slots.add(best_idx)
-            matched_slots.append(best_idx)
-            roll_sum += best_roll
-    return len(matched_slots), matched_slots, roll_sum
+            rank = (slot.effect_id not in lower, slot.roll)
+            if best is None or rank > best[0]:
+                best = (rank, i)
+        if best is not None:
+            _, i = best
+            matched[i] = t
+            roll_sum += slots[i].roll
+            drops += slots[i].effect_id in lower
+    return matched, drops, roll_sum
 
 
 def plan_reroll_sequence(
@@ -480,8 +518,9 @@ def plan_reroll_sequence(
     lock_matched_slots: bool = True,
     locked_slot_indices: Sequence[int] = (),
     lock_grace: bool = True,
+    maximize_values: bool = False,
 ) -> Dict[str, object]:
-    """Guided beam search for shortest reroll sequences matching all targets."""
+    """Prioritize high variants, optionally optimizing actual values before path length."""
     t0 = time.perf_counter()
     init_locked = _resolve_user_locked(engine, initial_state, locked_slot_indices)
     protection_info = {
@@ -509,29 +548,34 @@ def plan_reroll_sequence(
     beam_width = max(50, min(int(beam_width), 1500))
     max_solutions = max(1, min(int(max_solutions), 5))
     n_targets = len(targets)
-    all_target_ids: Set[int] = set()
-    for t in targets:
-        all_target_ids.update(t.effect_ids)
+    # A protected low variant cannot be improved. Avoid searching past a complete
+    # solution when every remaining downgrade is forced by a lock or the pool.
+    available = {s.effect_id for s in initial_state.slots}
+    for reveal in (True, False):
+        col = engine.weight_slot(initial_state.item_id, initial_state.mode, reveal)
+        available.update(c.effect_id for c in engine._get_fast_candidates(
+            initial_state.item_id, initial_state.rarity, col, None))
+    lower, maxima = _target_values(engine, initial_state, targets, available)
+    initial, drops0, r0 = _match_targets_on_state(initial_state.slots, targets, lower)
+    forced = {t for i, t in initial.items() if initial_state.slots[i].effect_id in lower
+              and (i in init_locked or initial_state.slots[i].is_locked)}
+    min_drops = sum(t in forced or not ((t.effect_ids - lower) & available) for t in targets)
 
-    # Check if already satisfied at round 0
-    m0, _, r0 = _match_targets_on_state(initial_state.slots, targets)
-    if m0 == n_targets:
-        return {
-            "found": True,
-            "already_satisfied": True,
-            "validation": validation,
-            "protection": protection_info,
-            "solutions": [
-                {
-                    "rounds": 0,
-                    "roll_sum": r0,
-                    "steps": [],
-                    "final_state": initial_state.to_dict(engine),
-                }
-            ],
-            "states_explored": 0,
-            "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
-        }
+    # Equal weight per numerical target, regardless of its unit. A manual lock
+    # is immutable, so its shortfall cannot justify exploring extra rounds.
+    optimize = maximize_values and bool(maxima)
+    unit = 1_000_000
+    def value_score(slots, matched):
+        if not optimize:
+            return 0
+        return sum(slots[i].value * unit // maxima[t] for i, t in matched.items() if t in maxima)
+
+    ceiling = len(maxima) * unit if optimize else 0
+    if optimize:
+        for i, t in initial.items():
+            slot = initial_state.slots[i]
+            if t in maxima and (slot.is_locked or i in init_locked):
+                ceiling -= unit - slot.value * unit // maxima[t]
 
     # Node storage: (parent_id, state, choice, choices_snap, paint_ok, paint_draw, paint_thresh, paint_added, round_num, cur_locked)
     nodes: List[
@@ -551,13 +595,21 @@ def plan_reroll_sequence(
 
     beam: List[Tuple[int, int]] = [(0, 0)]  # (score, node_id)
     seen: Set[Tuple[object, ...]] = {(initial_state.dedup_key(), init_locked)}
-    solutions: List[Tuple[int, int, int]] = []  # (rounds, -roll_sum, node_id)
-    best_partial = (m0, r0, 0)
+    # Share one tree across all subsets of downgraded targets. Keep the best
+    # complete tier as a fallback, but continue searching for fewer downgrades.
+    best_tier = (n_targets + 1, 0, max_rounds + 1)
+    solutions = []
+    if len(initial) == n_targets:
+        best_tier = (drops0, -value_score(initial_state.slots, initial), 0)
+        solutions.append((-r0, 0))
+    best_partial = (len(initial), r0, 0)
     states_explored = 0
 
     for rnd in range(1, max_rounds + 1):
+        if best_tier[:2] == (min_drops, -ceiling):
+            break
         next_candidates: List[Tuple[int, int]] = []
-        found_this_round = False
+        detours = []
         for _, nid in beam:
             st = nodes[nid][1]
             cur_locked = nodes[nid][9]
@@ -565,8 +617,9 @@ def plan_reroll_sequence(
             states_explored += 1
 
             # Determine which slots already match targets (to optionally lock)
-            _, matched_idxs, _ = _match_targets_on_state(st.slots, targets)
-            matched_set = set(matched_idxs)
+            matched = {}
+            if lock_matched_slots and not optimize:
+                matched, _, _ = _match_targets_on_state(st.slots, targets, lower)
 
             # Insertion index used by scroll_sim when 添画 triggers on this state
             insert_at = (
@@ -584,11 +637,16 @@ def plan_reroll_sequence(
                     if lock_grace and _is_grace_slot(engine, st.slots[choice_idx]):
                         continue
 
-                if lock_matched_slots and choice_idx in matched_set:
-                    # Allow only if replacing with a strictly better roll of a target effect
+                if choice_idx in matched:
                     old_s = st.slots[choice_idx]
                     new_s = next_st.slots[choice_idx]
-                    if not (new_s.effect_id in all_target_ids and new_s.roll > old_s.roll):
+                    target = matched[choice_idx]
+                    # A lower version is provisional. Never sacrifice a preferred
+                    # match for a higher roll of an unrelated or weaker effect.
+                    if old_s.effect_id not in lower and (
+                        new_s.effect_id not in target.effect_ids or new_s.effect_id in lower
+                        or new_s.roll <= old_s.roll
+                    ):
                         continue
 
                 # Shift user-locked indices across 添画 insertion so newly painted slot is never accidentally locked
@@ -599,42 +657,48 @@ def plan_reroll_sequence(
                 else:
                     next_locked = cur_locked
 
-                mc, _, rsum = _match_targets_on_state(next_st.slots, targets)
-                if (mc, rsum) > (best_partial[0], best_partial[1]):
-                    best_partial = (mc, rsum, len(nodes))
-
-                if mc == n_targets:
-                    sol_nid = len(nodes)
-                    nodes.append(
-                        (nid, next_st, choice_idx, choices, paint_ok, paint_draw, paint_thresh, added, rnd, next_locked)
-                    )
-                    solutions.append((rnd, -rsum, sol_nid))
-                    found_this_round = True
+                found, drops, rsum = _match_targets_on_state(next_st.slots, targets, lower)
+                mc = len(found)
+                complete = mc == n_targets
+                if best_tier[:2] == (min_drops, -ceiling) and not (complete and drops == min_drops):
                     continue
-
-                if found_this_round:
-                    continue
-
                 dk = (next_st.dedup_key(), next_locked)
                 if dk in seen:
                     continue
                 seen.add(dk)
-
-                # Heuristic score: prioritize matched targets, roll quality, unlocked extra slot, non-empty pity progress
-                extra_slot_bonus = 200 if len(next_st.slots) > len(initial_state.slots) else 0
-                score = mc * 10000 + rsum * 10 + extra_slot_bonus + next_st.pity * 5
                 new_nid = len(nodes)
                 nodes.append(
                     (nid, next_st, choice_idx, choices, paint_ok, paint_draw, paint_thresh, added, rnd, next_locked)
                 )
+                if (mc, rsum) > best_partial[:2]:
+                    best_partial = (mc, rsum, new_nid)
+                points = value_score(next_st.slots, found)
+                if complete:
+                    tier = (drops, -points, rnd)
+                    if tier < best_tier:
+                        best_tier = tier
+                        solutions.clear()
+                    if tier == best_tier:
+                        solutions.append((0 if optimize else -rsum, new_nid))
+                # Even a complete low-tier node may lead to an upgrade later.
+                extra_slot_bonus = 200 if len(next_st.slots) > len(initial_state.slots) else 0
+                score = (mc - drops) * 100000 + mc * 10000 + rsum * 10 + extra_slot_bonus + next_st.pity * 5
+                if optimize:
+                    score = ((mc - drops) * 10 + mc) * 10 * unit + points
+                    if not complete:
+                        detours.append((points, mc - drops, mc, new_nid))
                 next_candidates.append((score, new_nid))
-
-        if found_this_round:
-            # Stop at earliest round that achieves full match!
-            break
 
         next_candidates.sort(key=lambda x: x[0], reverse=True)
         beam = next_candidates[:beam_width]
+        if detours and len(next_candidates) > beam_width:
+            # Retain routes that traded an existing target for a stronger roll.
+            # Otherwise complete but mediocre states can fill the entire beam.
+            detours.sort(reverse=True)
+            reserve = {entry[-1] for entry in detours[:beam_width // 4]}
+            extras = [pair for pair in next_candidates if pair[1] in reserve]
+            main = [pair for pair in next_candidates if pair[1] not in reserve]
+            beam = main[:beam_width - len(extras)] + extras
         if not beam:
             break
 
@@ -659,17 +723,22 @@ def plan_reroll_sequence(
                     step_dict["grace_shifted"] = {"from": grace_before, "to": grace_after}
             steps.append(step_dict)
         final_st = nodes[sol_nid][1]
-        mc, _, rsum = _match_targets_on_state(final_st.slots, targets)
+        found, _, rsum = _match_targets_on_state(final_st.slots, targets, lower)
         return {
             "rounds": len(steps),
-            "matched_count": mc,
+            "matched_count": len(found),
+            "downgraded": [t.label for i, t in found.items() if final_st.slots[i].effect_id in lower],
+            "target_slots": [
+                {**final_st.slots[i].to_dict(i, engine), "max_value": maxima.get(t)}
+                for i, t in found.items()
+            ],
             "roll_sum": rsum,
             "steps": steps,
             "final_state": final_st.to_dict(engine),
         }
 
-    solutions.sort(key=lambda x: (x[0], x[1]))
-    out_solutions = [reconstruct(nid) for _, _, nid in solutions[:max_solutions]]
+    solutions.sort()
+    out_solutions = [reconstruct(nid) for _, nid in solutions[:max_solutions]]
 
     best_partial_info = None
     if not out_solutions and best_partial[2] > 0:
@@ -677,7 +746,9 @@ def plan_reroll_sequence(
 
     return {
         "found": len(out_solutions) > 0,
-        "already_satisfied": False,
+        "already_satisfied": best_tier[2] == 0,
+        "maximize_values": maximize_values,
+        "numeric_targets": len(maxima),
         "validation": validation,
         "protection": protection_info,
         "solutions": out_solutions,

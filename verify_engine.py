@@ -4,16 +4,21 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import sys
 import threading
 import time
 import urllib.request
+from dataclasses import replace
 from pathlib import Path
 
 from archive_loader import load_game_data
+from counter_infer import infer_counter
 from planner import TargetSpec, build_effect_catalog, plan_reroll_sequence, scan_reachable
 from scroll_sim import (
     CALAMITY,
+    SCROLL_ITEMS,
+    ScrollState,
     DISPLAY_MASK,
     Stream,
     ScrollEngine,
@@ -163,6 +168,168 @@ def test_scanner_and_planner(engine: ScrollEngine):
     return catalog
 
 
+def test_value_tiers(engine, catalog):
+    by_name = {c["name"]: TargetSpec(c["name"], frozenset(c["effect_ids"])) for c in catalog}
+    targets = [by_name["体力"], by_name["坚忍度"]]
+    base = engine.stage_generate(CALAMITY, 42, 5, 200, 2, True)
+    hp = [engine._make_slot(i, 98, 5, 200, 2).to_dict(2, engine) for i in targets[0].effect_ids]
+    assert {(s["value"], s["color_grade"]) for s in hp} == {(415, 0), (230, 4)}
+    for limit, expected in ((1, {"体力", "坚忍度"}), (3, {"坚忍度"}), (5, set())):
+        result = plan_reroll_sequence(engine, base, targets, max_rounds=limit, locked_slot_indices=[1])
+        assert result["found"]
+        for sol in result["solutions"]:
+            assert set(sol["downgraded"]) == expected and sol["rounds"] == limit
+            replay = base
+            for step in sol["steps"]:
+                assert step["choice"] != 1
+                branch = next(b for b in engine.predict_round(replay)["branches"] if b["choice"] == step["choice"])
+                replay = ScrollState.from_dict(branch["next_state"])
+            assert replay.to_dict(engine) == sol["final_state"]
+            assert (sol["target_slots"][0]["value"] > 300) == ("体力" not in expected)
+    # A low variant already on the scroll is provisional unless explicitly locked.
+    low = targets[1:]
+    locked = plan_reroll_sequence(engine, base, low, locked_slot_indices=[4])
+    assert locked["already_satisfied"] and locked["solutions"][0]["downgraded"] == ["坚忍度"]
+    upgraded = plan_reroll_sequence(engine, base, low, max_rounds=6)
+    assert upgraded["found"] and not upgraded["already_satisfied"]
+    assert upgraded["solutions"][0]["downgraded"] == []
+    print("[14] Value tiers passed: two, one, zero downgrades; replay, color and lock checks passed")
+
+
+def test_maximize_and_painting(engine, catalog):
+    targets = {c["name"]: TargetSpec(c["name"], frozenset(c["effect_ids"])) for c in catalog}
+    base = engine.stage_generate(CALAMITY, 1, 5, 200, 2, True)
+    assert len(base.slots) == 6 and engine.painting_eligible(base)
+    star, damage = targets["精髓并存（忍者）"], targets["武技伤害"]
+
+    def plan(state, wanted, maximize, locked=(1,)):
+        result = plan_reroll_sequence(engine, state, wanted, max_rounds=6, beam_width=100,
+                                      maximize_values=maximize, locked_slot_indices=locked)
+        assert result["found"]
+        return result["solutions"][0]
+
+    normal = plan(base, [star, damage], False)
+    best = plan(base, [star, damage], True)
+    assert normal["target_slots"][1]["value"] == 126
+    assert best["target_slots"][1]["value"] == 131 and best["target_slots"][1]["max_value"] == 133
+    assert best["target_slots"][0]["max_value"] is None
+    assert base.slots[4].effect_id in star.effect_ids and best["target_slots"][0]["slot"] == 2
+    replay = base
+    for step in best["steps"]:
+        assert step["choice"] != 1
+        branch = next(b for b in engine.predict_round(replay)["branches"] if b["choice"] == step["choice"])
+        assert branch["next_state"] == step["state_after"]
+        replay = ScrollState.from_dict(branch["next_state"])
+    assert [s["round"] for s in best["steps"] if s["painting_success"]] == [5]
+    assert best["steps"][0]["state_after"]["pity"] == 1
+    assert not any(s["effect_id"] in star.effect_ids for s in best["steps"][0]["state_after"]["slots"])
+    assert replay.slots[2].effect_id in star.effect_ids
+    assert len(replay.slots) == 7 and replay.slots[6] == base.slots[5]
+    assert replay.flags & 0x20000000 and not engine.painting_eligible(replay)
+
+    locked = plan(base, [star, damage], True, (1, 4))
+    assert all(s["choice"] not in (1, 4) for s in locked["steps"])
+    assert locked["target_slots"][0]["slot"] == 4
+    assert plan(base, [star], True)["rounds"] == 0
+    # Already satisfied numerical goals still merit exploration below the cap.
+    existing = engine.stage_generate(CALAMITY, 5, 5, 200, 2, True)
+    assert plan(existing, [damage], False)["rounds"] == 0
+    assert plan(existing, [damage], True)["target_slots"][0]["value"] > 127
+    print("[15] Maximize passed: move and restore, manual locks, existing target, painting and grace shift")
+
+
+def observed_rows(engine, base, state, values=True):
+    """Build only player-visible observations, never pass actual rolls or counters."""
+    offers = {s["slot"]: s for s in engine.predict_round(state)["rerolls"]}
+    order = list(range(len(base.slots)))
+    if len(state.slots) > len(order):
+        order.insert(next((i for i, s in enumerate(base.slots) if s.is_grace), len(order)), None)
+    return [
+        dict(base_index=order[i], effect_name=s["name"], value=s["value"] if values else None,
+             cand_name=offers.get(i, {}).get("name"),
+             cand_value=offers.get(i, {}).get("value") if values else None)
+        for i, s in enumerate(state.to_dict(engine)["slots"])
+    ]
+
+
+def test_inference(engine):
+    rng = random.Random(45)
+    unique = painted = 0
+    for grade in (3, 4, 5):
+        for seed in range(15):
+            item = rng.choice(SCROLL_ITEMS)["id"]
+            base = engine.finalize_first_clear(engine.stage_generate(item, seed, grade, 180))
+            state = base
+            for _ in range(rng.randint(0, 10)):
+                branch = rng.choice(engine.predict_round(state)["branches"])
+                state = ScrollState.from_dict(branch["next_state"])
+            rows = observed_rows(engine, base, state)
+            result = infer_counter(engine, base, rows, 12)
+            found = {m["counter"]: m for m in result["matches"]}
+            assert state.counter in found, (grade, seed, state.counter)
+            match = found[state.counter]
+            recovered = ScrollState.from_dict(match["state"])
+            assert recovered.flags == state.flags
+            if not match["ambiguous"]:
+                assert recovered.slots == state.slots
+            unique += len(found) == 1 and not match["ambiguous"]
+            painted += len(state.slots) > len(base.slots)
+    assert painted > 0
+
+    # Sparse observations must agree with brute force, even across skip-count wrap.
+    base = engine.stage_generate(CALAMITY, 42, 5, 200, 2, True)
+    rows = observed_rows(engine, base, base, values=False)
+    for row in rows[2:]:
+        row["cand_name"] = None
+    expected = [c for c in range(201) if engine._alternatives(base, c, False)[0][1].to_dict(1, engine)["name"]
+                == rows[1]["cand_name"]]
+    result = infer_counter(engine, base, rows, 200)
+    assert len(expected) > 1 and [m["counter"] for m in result["matches"]] == expected
+    assert infer_counter(engine, base, rows, 0)["matches"][0]["counter"] == 0
+    retry = [dict(r) for r in rows]
+    retry[2]["retry_same"] = retry[3]["retry_same"] = True
+    ambiguous = infer_counter(engine, base, retry, 5)["matches"]
+    assert any(m["ambiguous"] and m["distinct_S"] > 1 for m in ambiguous)
+    last = observed_rows(engine, base, replace(base, counter=65535), values=False)
+    assert infer_counter(engine, base, last, 65535)["matches"][-1]["counter"] == 65535
+    # Counter 2 has several valid hidden rolls. The second observation must
+    # also test variants other than the representative shown in the first list.
+    variants = next(m for m in ambiguous if m["counter"] == 2)
+    first = ScrollState.from_dict(variants["state"])
+    second_names = [x["name"] for x in engine.predict_round(replace(first, counter=3))["rerolls"]]
+    two = infer_counter(engine, base, retry, 5, {"names": second_names})
+    assert any(m["original_counter"] == 2 and m["counter"] == 3 for m in two["matches"])
+
+    # Unknown pity: use the observed painting event even if the seed default differs.
+    for pity in (0, 5):
+        state = replace(base, counter=7, pity=pity)
+        branch = engine.predict_round(state)["branches"][0]
+        after = ScrollState.from_dict(branch["next_state"])
+        paint = branch["painting_effect"]
+        assert bool(paint) == bool(pity)
+        follow = {"names": [x["name"] for x in engine.predict_round(after)["rerolls"]],
+                  "painting": paint["name"] if paint else ""}
+        before = observed_rows(engine, base, state, values=False)
+        for row in before[2:]:
+            row["cand_name"] = None
+        found = infer_counter(engine, base, before, 200, follow)["matches"]
+        assert len(found) == 1 and found[0]["original_counter"] == 7 and found[0]["counter"] == 8
+        loaded = ScrollState.from_dict(found[0]["state"])
+        assert loaded.slots == after.slots and loaded.flags == after.flags and loaded.counter == 8
+        follow["names"][0] = base.to_dict(engine)["slots"][0]["name"]
+        assert not infer_counter(engine, base, before, 200, follow)["matches"]
+    for changes in ({"cand_name": ""}, {"value": 999999}, {"base_index": None}, {"effect_name": rows[2]["effect_name"]}):
+        invalid = [dict(r) for r in rows]
+        invalid[1].update(changes)
+        try:
+            infer_counter(engine, base, invalid)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(changes)
+    print(f"[13] Inference passed 45/45 replays, {unique} unambiguous, {painted} painted; two-round skip with/without painting, sparse and invalid input passed")
+
+
 def test_http_server(engine: ScrollEngine, catalog):
     srv = ThreadingHTTPServer(("127.0.0.1", 0), create_app_handler(engine, catalog))
     port = srv.server_address[1]
@@ -170,13 +337,15 @@ def test_http_server(engine: ScrollEngine, catalog):
     th.start()
     try:
         base = f"http://127.0.0.1:{port}"
+        # Loopback tests must not use the system HTTP proxy.
+        local = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         def get(path):
-            with urllib.request.urlopen(base + path, timeout=10) as r:
+            with local.open(base + path, timeout=10) as r:
                 return r.status, r.read()
         def post(path, obj):
             data = json.dumps(obj).encode("utf-8")
             req = urllib.request.Request(base + path, data=data, headers={"Content-Type": "application/json"}, method="POST")
-            with urllib.request.urlopen(req, timeout=20) as r:
+            with local.open(req, timeout=20) as r:
                 return r.status, json.loads(r.read().decode("utf-8"))
 
         st_code, html = get("/")
@@ -191,13 +360,24 @@ def test_http_server(engine: ScrollEngine, catalog):
         st_code, step_res = post("/api/step", {"state": init_res["state"], "choice": None})
         assert st_code == 200 and step_res["state"]["counter"] == 1
 
+        assert "infer_counter" in meta["capabilities"]
+        base_state = ScrollState.from_dict(init_res["state"])
+        stepped = ScrollState.from_dict(step_res["state"])
+        st_code, inferred = post("/api/infer_counter", {
+            "base_state": init_res["state"], "rows": observed_rows(engine, base_state, stepped),
+            "max_counter": 1,
+        })
+        assert st_code == 200 and [m["counter"] for m in inferred["matches"]] == [1]
+        _, loaded = post("/api/recalc", {"state": inferred["matches"][0]["state"]})
+        assert loaded["prediction"]["rerolls"] == step_res["prediction"]["rerolls"]
+
         st_code, scan_res = post("/api/scan", {"state": init_res["state"], "max_depth": 2})
         assert st_code == 200 and scan_res["reachable_count"] > 0
 
         star0 = meta["star_families"][0]
         st_code, plan_res = post("/api/plan", {"state": init_res["state"], "targets": [{"name": star0["name"], "effect_ids": star0["effect_ids"]}], "max_rounds": 8, "beam_width": 200})
         assert st_code == 200 and plan_res["found"] is True
-        print(f"[12] HTTP API smoke test PASSED (/, /api/meta, /api/init, /api/step, /api/scan, /api/plan)")
+        print(f"[12] HTTP API smoke test PASSED (/, /api/meta, /api/init, /api/step, /api/infer_counter, /api/recalc, /api/scan, /api/plan)")
     finally:
         srv.shutdown()
         srv.server_close()
@@ -210,6 +390,9 @@ def main():
     test_real_captured_fixtures(engine)
     catalog = test_scanner_and_planner(engine)
     test_http_server(engine, catalog)
+    test_inference(engine)
+    test_value_tiers(engine, catalog)
+    test_maximize_and_painting(engine, catalog)
     print("\nALL VERIFICATION CHECKS PASSED!")
 
 

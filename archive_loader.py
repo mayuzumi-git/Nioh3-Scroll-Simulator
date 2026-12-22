@@ -216,6 +216,11 @@ class EffectInfo:
     conflict_hi: int    # u32 @ group +88
     is_percent_hint: bool
 
+    @property
+    def color_grade(self) -> int:
+        # The scroll UI displays grace names in green, including grade-5 graces.
+        return 4 if self.is_grace else self.raw_row[36]
+
 
 @dataclass
 class GameData:

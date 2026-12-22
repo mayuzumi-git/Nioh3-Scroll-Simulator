@@ -15,6 +15,7 @@ from typing import Dict, List, Optional
 from urllib.parse import urlparse
 
 from archive_loader import load_game_data
+from counter_infer import infer_counter
 from save_reader import (
     default_save_root,
     discover_saves,
@@ -36,8 +37,8 @@ from scroll_sim import (
 )
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
-SERVER_VERSION = "2026-12-21-v3-slotlock"
-SERVER_CAPABILITIES = ["save_reader", "slot_lock", "dynamic_grace_lock", "scan_slot_lock"]
+SERVER_VERSION = "2026-12-22-v7-maximize"
+SERVER_CAPABILITIES = ["save_reader", "slot_lock", "dynamic_grace_lock", "scan_slot_lock", "infer_counter", "infer_followup", "value_tiers", "maximize_values"]
 
 
 class ExclusiveThreadingHTTPServer(ThreadingHTTPServer):
@@ -224,6 +225,18 @@ def create_app_handler(engine: ScrollEngine, catalog: List[Dict[str, object]]):
                     )
                     return
 
+                if path == "/api/infer_counter":
+                    try:
+                        result = infer_counter(
+                            engine, ScrollState.from_dict(body["base_state"]), body["rows"],
+                            body.get("max_counter", 100), body.get("followup"),
+                        )
+                    except (KeyError, TypeError, ValueError) as exc:
+                        self._send_json(400, {"error": str(exc)})
+                        return
+                    self._send_json(200, result)
+                    return
+
                 if path == "/api/recalc":
                     # Recompute slot values after manual counter/pity/slot edits
                     state = ScrollState.from_dict(body["state"])
@@ -292,6 +305,7 @@ def create_app_handler(engine: ScrollEngine, catalog: List[Dict[str, object]]):
                         beam_width=beam_width,
                         max_solutions=3,
                         lock_matched_slots=lock_matched,
+                        maximize_values=bool(body.get("maximize_values", False)),
                         locked_slot_indices=locked_indices,
                         lock_grace=lock_grace,
                     )

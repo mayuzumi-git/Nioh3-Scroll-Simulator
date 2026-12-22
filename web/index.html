@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>仁王3 绘卷洗词条模拟器与路径规划器</title>
+<title>仁王3 绘卷模拟器</title>
 <style>
   :root {
     --bg: #111317;
@@ -30,27 +30,23 @@
     color: var(--text);
     font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", sans-serif;
     font-size: 14px;
-    line-height: 1.5;
+    line-height: 1.45;
   }
   header {
     background: linear-gradient(135deg, #1a1714 0%, #171c26 100%);
     border-bottom: 1px solid var(--border);
-    padding: 14px 22px;
+    padding: 12px 20px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 16px;
+    gap: 12px;
     flex-wrap: wrap;
   }
   header h1 {
     margin: 0;
-    font-size: 19px;
+    font-size: 18px;
     color: var(--gold);
     letter-spacing: 0.5px;
-  }
-  header .sub {
-    font-size: 12px;
-    color: var(--muted);
   }
   .badge {
     display: inline-flex;
@@ -70,37 +66,90 @@
   .badge-purple { color: var(--purple); background: rgba(184,140,232,0.14); border-color: rgba(184,140,232,0.35); }
   .badge-gray { color: var(--muted); background: rgba(255,255,255,0.05); border-color: var(--border); }
 
-  main { max-width: 1280px; margin: 0 auto; padding: 16px 20px 40px; }
+  /* Help Tooltip (?) */
+  .help-tip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1;
+    cursor: help;
+    position: relative;
+    vertical-align: middle;
+    flex-shrink: 0;
+    user-select: none;
+  }
+  .help-tip:hover, .help-tip:focus {
+    border-color: var(--gold);
+    color: var(--gold);
+    outline: none;
+  }
+  .help-tip::after {
+    content: attr(data-tip);
+    position: absolute;
+    left: 50%;
+    bottom: calc(100% + 8px);
+    transform: translateX(-50%);
+    background: #0d0f13;
+    color: var(--text);
+    border: 1px solid rgba(217,176,102,0.45);
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 1.45;
+    width: max-content;
+    max-width: 280px;
+    white-space: normal;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.55);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.12s ease;
+    z-index: 900;
+  }
+  .help-tip:hover::after, .help-tip:focus::after { opacity: 1; }
+
+  main { max-width: 1280px; margin: 0 auto; padding: 14px 20px 36px; }
   .card {
     background: var(--panel);
     border: 1px solid var(--border);
     border-radius: var(--radius);
-    padding: 14px 16px;
-    margin-bottom: 14px;
+    padding: 12px 16px;
+    margin-bottom: 12px;
   }
   .card h2 {
     margin: 0 0 10px;
-    font-size: 15px;
+    font-size: 14px;
     color: var(--gold);
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
   }
   .card h3 {
-    margin: 12px 0 8px;
-    font-size: 13px;
-    color: var(--text);
+    margin: 10px 0 6px;
+    font-size: 12px;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    gap: 6px;
   }
   .form-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-    gap: 10px;
+    grid-template-columns: repeat(auto-fit, minmax(136px, 1fr));
+    gap: 8px;
     align-items: end;
   }
   label {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 3px;
     font-size: 12px;
     color: var(--muted);
   }
@@ -109,7 +158,7 @@
     color: var(--text);
     border: 1px solid var(--border);
     border-radius: 6px;
-    padding: 7px 9px;
+    padding: 6px 8px;
     font-size: 13px;
     font-family: inherit;
     outline: none;
@@ -120,13 +169,13 @@
     color: var(--text);
     border: 1px solid var(--border);
     border-radius: 6px;
-    padding: 7px 14px;
+    padding: 6px 12px;
     font-size: 13px;
     font-family: inherit;
     cursor: pointer;
     transition: border-color 0.15s, background 0.15s;
   }
-  button:hover:not(:disabled) { border-color: var(--gold); background: #262c37; }
+  button:not(.primary):hover:not(:disabled) { border-color: var(--gold); background: #262c37; }
   button:disabled { opacity: 0.45; cursor: not-allowed; }
   button.primary {
     background: linear-gradient(135deg, #b88b3d, #d9b066);
@@ -141,13 +190,13 @@
   .tabs {
     display: flex;
     gap: 8px;
-    margin-bottom: 14px;
+    margin-bottom: 12px;
     border-bottom: 1px solid var(--border);
     padding-bottom: 8px;
     flex-wrap: wrap;
   }
   .tab-btn {
-    padding: 7px 16px;
+    padding: 6px 16px;
     border-radius: 6px;
     background: transparent;
     border: 1px solid transparent;
@@ -161,63 +210,105 @@
   }
   .hidden { display: none !important; }
 
-  .two-col {
+  /* Aligned slot-by-slot comparison */
+  .compare-head {
     display: grid;
-    grid-template-columns: 1fr 1.15fr;
-    gap: 14px;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    font-size: 12px;
+    color: var(--muted);
+    font-weight: 600;
+    padding: 0 2px 6px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 8px;
   }
-  @media (max-width: 920px) { .two-col { grid-template-columns: 1fr; } }
-
-  .slot-list { display: flex; flex-direction: column; gap: 7px; }
+  .compare-list { display: flex; flex-direction: column; gap: 7px; }
+  .compare-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    align-items: stretch;
+  }
+  @media (max-width: 860px) {
+    .compare-head { display: none; }
+    .compare-row { grid-template-columns: 1fr; }
+  }
   .slot-row {
     display: grid;
-    grid-template-columns: 32px 1fr auto auto;
+    grid-template-columns: 28px 1fr auto;
+    align-items: center;
+    gap: 8px;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    min-height: 54px;
+  }
+  .effect-0 { color: #f4f4f4; }
+  .effect-1 { color: #fff336; }
+  .effect-2 { color: #72c4ff; }
+  .effect-3 { color: #cf97ff; }
+  .effect-4 { color: #93ff51; }
+  .effect-5 { color: #ffa72e; }
+  .plan-effects { display: flex; flex-wrap: wrap; gap: 5px 16px; margin: 6px 0; font-size: 13px; }
+  .slot-row.star { border-color: rgba(217,176,102,0.55); background: rgba(217,176,102,0.06); }
+  .slot-row.grace { border-color: rgba(184,140,232,0.45); background: rgba(184,140,232,0.06); }
+  .slot-num {
+    width: 24px; height: 24px; border-radius: 6px;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(255,255,255,0.06); font-weight: 700; font-size: 12px; color: var(--muted);
+  }
+  .slot-name { font-weight: 600; font-size: 13px; display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+  .slot-meta { font-size: 11px; color: var(--muted); }
+  .slot-val { font-family: ui-monospace, Consolas, monospace; font-size: 12px; text-align: right; white-space: nowrap; }
+
+  .cand-cell {
+    display: flex;
+    justify-content: space-between;
     align-items: center;
     gap: 10px;
     background: var(--panel-2);
     border: 1px solid var(--border);
     border-radius: 8px;
     padding: 8px 10px;
+    min-height: 54px;
   }
-  .slot-row.star { border-color: rgba(217,176,102,0.55); background: rgba(217,176,102,0.06); }
-  .slot-row.grace { border-color: rgba(184,140,232,0.45); background: rgba(184,140,232,0.06); }
-  .slot-num {
-    width: 26px; height: 26px; border-radius: 6px;
-    display: flex; align-items: center; justify-content: center;
-    background: rgba(255,255,255,0.06); font-weight: 700; font-size: 12px; color: var(--muted);
+  .cand-cell:hover { border-color: var(--gold); }
+  .cand-cell.star { border-color: rgba(217,176,102,0.6); background: rgba(217,176,102,0.07); }
+  .cand-cell.empty {
+    color: var(--muted);
+    font-size: 12px;
+    border-style: dashed;
+    background: rgba(255,255,255,0.02);
   }
-  .slot-name { font-weight: 600; font-size: 13px; }
-  .slot-meta { font-size: 11px; color: var(--muted); }
-  .slot-val { font-family: ui-monospace, Consolas, monospace; font-size: 12px; text-align: right; }
+  .cand-cell.empty:hover { border-color: var(--border); }
 
-  .choice-card {
-    background: var(--panel-2);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 10px 12px;
-    margin-bottom: 8px;
+  .skip-row {
+    margin-top: 10px;
     display: flex;
     justify-content: space-between;
     align-items: center;
     gap: 12px;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 9px 12px;
     flex-wrap: wrap;
   }
-  .choice-card:hover { border-color: var(--gold); }
-  .choice-card.star { border-color: rgba(217,176,102,0.6); background: rgba(217,176,102,0.07); }
+  .skip-row:hover { border-color: var(--gold); }
 
   .kv-strip {
-    display: flex; flex-wrap: wrap; gap: 10px 16px;
+    display: flex; flex-wrap: wrap; gap: 6px 14px;
     font-size: 12px; color: var(--muted); margin-bottom: 10px;
-    padding: 8px 10px; background: var(--panel-2); border-radius: 6px;
+    padding: 7px 10px; background: var(--panel-2); border-radius: 6px;
   }
   .kv-strip b { color: var(--text); }
 
   .timeline {
-    display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
-    margin-bottom: 10px;
+    display: flex; flex-wrap: wrap; gap: 5px; align-items: center;
   }
   .crumb {
-    padding: 4px 10px; border-radius: 999px; font-size: 12px;
+    padding: 3px 9px; border-radius: 999px; font-size: 12px;
     background: var(--panel-2); border: 1px solid var(--border); color: var(--muted); cursor: pointer;
   }
   .crumb.active { border-color: var(--gold); color: var(--gold); background: var(--gold-dim); }
@@ -233,69 +324,141 @@
   tr.star-row td:first-child { color: var(--gold); font-weight: 700; }
   .table-wrap { max-height: 360px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
 
-  .chip-grid { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+  .chip-grid { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
   .chip {
     padding: 4px 10px; border-radius: 999px; font-size: 12px;
     border: 1px solid var(--border); background: var(--panel-2); color: var(--text); cursor: pointer;
   }
   .chip.selected { border-color: var(--gold); background: var(--gold-dim); color: var(--gold); font-weight: 600; }
   .chip.star-chip { border-color: rgba(217,176,102,0.4); }
+  .chip.conflict { border-color: rgba(224,108,117,0.65); color: #f3bcc1; background: var(--red-dim); }
 
   .target-pill {
     display: inline-flex; align-items: center; gap: 6px;
     background: var(--gold-dim); border: 1px solid rgba(217,176,102,0.45);
     color: var(--gold); border-radius: 999px; padding: 3px 10px; font-size: 12px;
   }
-  .target-pill input { width: 52px; padding: 1px 4px; font-size: 11px; }
-  .target-pill .rm { cursor: pointer; color: var(--red); font-weight: 700; }
+  .target-pill.conflict {
+    background: var(--red-dim); border-color: rgba(224,108,117,0.7); color: #f3bcc1;
+  }
+  .target-pill .rm { background: transparent; border: 0; padding: 0 3px; cursor: pointer; color: var(--red); font-weight: 700; }
 
   .notice {
-    padding: 8px 12px; border-radius: 6px; font-size: 12px; margin: 8px 0;
+    padding: 7px 10px; border-radius: 6px; font-size: 12px; margin: 6px 0;
   }
   .notice.info { background: var(--blue-dim); border: 1px solid rgba(106,169,233,0.35); color: #cde2f7; }
   .notice.warn { background: var(--gold-dim); border: 1px solid rgba(217,176,102,0.4); color: #f1d9a4; }
   .notice.err { background: var(--red-dim); border: 1px solid rgba(224,108,117,0.4); color: #f3bcc1; }
   .notice.ok { background: var(--green-dim); border: 1px solid rgba(79,179,132,0.4); color: #b7ebd1; }
 
-  details summary { cursor: pointer; color: var(--muted); font-size: 12px; padding: 4px 0; }
+  details summary { cursor: pointer; color: var(--muted); font-size: 12px; padding: 3px 0; }
   details summary:hover { color: var(--gold); }
   code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; background: rgba(255,255,255,0.06); padding: 1px 5px; border-radius: 4px; }
   .mono { font-family: ui-monospace, Consolas, monospace; }
   .row-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+
+  /* Modal */
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0,0,0,0.68);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    z-index: 1000;
+  }
+  .modal-dialog {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    width: min(860px, 100%);
+    max-height: 86vh;
+    overflow: auto;
+    padding: 16px 20px;
+    box-shadow: 0 18px 48px rgba(0,0,0,0.6);
+  }
+  .modal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 10px;
+    margin-bottom: 12px;
+  }
+  .modal-head h2 { margin: 0; font-size: 16px; color: var(--gold); }
+  #inferModal { color: var(--text); width: min(920px, 96vw); }
+  #inferModal::backdrop { background: rgba(0,0,0,.68); }
+  #inferFields { padding: 0; margin: 0; border: 0; min-width: 0; }
+  .infer-line { display: grid; grid-template-columns: 26px repeat(2,minmax(0,1fr)); gap: 8px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--border); }
+  .infer-line input { width: 100%; min-width: 0; }
+  .infer-line input[aria-invalid=true], #inferModal input[aria-invalid=true] { border-color: var(--red); }
+  .infer-fixed { grid-column: 2 / -1; font-size: 13px; color: var(--muted); }
+  .infer-head, .infer-label, #inferHint { color: var(--muted); font-size: 12px; }
+  .infer-label { display: none; }
+  .infer-actions { margin: 12px 0; align-items: end; }
+  #inferResults { max-height: 220px; overflow: auto; }
+  .infer-result { justify-content: space-between; padding: 6px; border-bottom: 1px solid var(--border); }
+  #inferRun { min-width: 100px; }
+  .infer-same { flex-direction: row; gap: 4px; align-items: center; cursor: pointer; }
+  #inferNext { margin: 10px 0; border-top: 1px solid var(--border); }
+  #inferNext [hidden] { display: none; }
+  #inferNext .form-grid { grid-template-columns: repeat(auto-fit,minmax(min(205px,100%),1fr)); margin: 8px 0; }
+  .name-picker { position: relative; display: block; min-width: 0; }
+  .name-picker input { width: 100%; min-width: 0; padding-right: 28px; }
+  .name-picker::after { content: ""; position: absolute; top: 40%; right: 12px; border: 4px solid transparent; border-top: 6px solid var(--muted); pointer-events: none; }
+  .name-picker:hover::after { border-top-color: var(--gold); }
+  #inferNames { position: fixed; z-index: 1; overflow: auto; overscroll-behavior: contain; background: var(--panel-2); color: var(--text); font-size: 13px; border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 8px 24px #0008; }
+  #inferNames [role=option] { padding: 7px 10px; cursor: pointer; overflow-wrap: anywhere; }
+  #inferNames [aria-selected=true] { color: var(--gold); }
+  #inferNames .active, #inferNames [role=option]:hover { background: var(--gold-dim); }
+  #inferPaintHint { color: var(--gold); }
+  .infer-line[data-index=""] .slot-num { color: var(--gold); background: var(--gold-dim); }
+  #inferAdvance { margin: 6px 0; }
+  #inferModal :focus-visible, #inferOpen:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
+  #inferModal button:active:not(:disabled), #inferOpen:active { box-shadow: inset 0 0 0 2px var(--gold); }
+  @media (max-width: 720px) {
+    #inferModal { padding: 12px; }
+    .infer-head { display: none; }
+    .infer-label { display: block; }
+    .infer-line:not(.infer-head) { grid-template-columns: 24px minmax(0,1fr); gap: 5px; }
+    .infer-line .slot-num { grid-row: 1 / 3; }
+    .infer-fixed { grid-row: 1 / 3; }
+  }
+  @media (prefers-reduced-motion: reduce) { button { transition: none; } }
 </style>
 </head>
 <body>
 <header>
-  <div>
-    <h1>仁王3 绘卷洗词条模拟器</h1>
-    <div class="sub">基于本地游戏数据表 (archive_03 / archive_17) 的 100% 确定性推演 · 交互模拟 / 词条池扫描 / 洗练顺序规划</div>
-  </div>
-  <div id="statusBadges">
-    <span class="badge badge-gray">正在连接本地服务...</span>
+  <h1>仁王3 绘卷模拟器</h1>
+  <div class="row-actions" id="headerRight">
+    <div id="statusBadges" class="row-actions">
+      <span class="badge badge-gray">连接中...</span>
+    </div>
+    <button class="small" onclick="openInfoModal()">机制与校验</button>
   </div>
 </header>
 
 <main>
   <!-- Config -->
   <section class="card">
-    <h2>绘卷参数设置</h2>
     <div class="form-grid">
-      <label>绘卷 Seed（十进制或 0x 十六进制）
-        <input id="cfgSeed" value="42" placeholder="如 42 或 0x1A2B3C">
+      <label>绘卷种子
+        <input id="cfgSeed" value="42" placeholder="输入绘卷种子">
       </label>
-      <label>绘卷类型
+      <label>类型
         <select id="cfgItem">
-          <option value="54563">百境百怪绘卷·战界 (0xD523)</option>
-          <option value="56706">百境百怪绘卷·仁王 (0xDD82)</option>
-          <option value="58884">百境百怪绘卷·顿悟 (0xE604)</option>
-          <option value="20845">百境百怪绘卷·将军 (0x516D)</option>
-          <option value="7810">百境百怪绘卷 (0x1E82)</option>
+          <option value="54563">战界绘卷</option>
+          <option value="56706">仁王绘卷</option>
+          <option value="58884">顿悟绘卷</option>
+          <option value="20845">将军绘卷</option>
+          <option value="7810">百境百怪绘卷</option>
         </select>
       </label>
-      <label>战界深度
+      <label>修罗战场层数
         <select id="cfgDepthMode">
-          <option value="extra">深层 (&gt;20, mask=4)</option>
-          <option value="normal">普通 (≤20, mask=2)</option>
+          <option value="extra">＞20层</option>
+          <option value="normal">≤20层</option>
         </select>
       </label>
       <label>稀有度
@@ -305,173 +468,189 @@
           <option value="3">R3 大名物</option>
         </select>
       </label>
-      <label>等级 (1~200)
+      <label>等级
         <input id="cfgLevel" type="number" min="1" max="200" value="200">
       </label>
-      <label>修订版 (Revision)
+      <label>游戏版本
         <select id="cfgRev">
-          <option value="2" selected>Rev 2 (DLC2/扩展)</option>
-          <option value="1">Rev 1 (原版)</option>
+          <option value="2" selected>DLC2</option>
+          <option value="1">DLC1</option>
         </select>
       </label>
-      <label>初始状态
+      <label><span style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap">初始态 <span class="help-tip" tabindex="0" data-tip="首通揭秘后：按首次通关后的揭秘结果显示；刚掉落初始态：保留未揭秘原貌（用修改器直接添加的绘卷，首次通关仍会被游戏揭秘替换）。">?</span></span>
         <select id="cfgStage">
-          <option value="finalized" selected>首通揭秘后（推荐）</option>
+          <option value="finalized" selected>首通揭秘后</option>
           <option value="stage_one">刚掉落初始态</option>
         </select>
       </label>
       <div>
-        <button class="primary" style="width:100%" onclick="initScroll()">生成 / 载入绘卷</button>
+        <button class="primary" style="width:100%" onclick="initScroll()">载入</button>
       </div>
     </div>
 
-    <div style="margin-top:12px;border-top:1px solid var(--border);padding-top:10px">
-      <div class="row-actions" style="justify-content:space-between;margin-bottom:6px">
+    <div style="margin-top:10px;border-top:1px solid var(--border);padding-top:8px">
+      <div class="row-actions" style="justify-content:space-between">
         <div class="row-actions">
-          <b style="color:var(--gold);font-size:13px">从本机存档直接读取绘卷</b>
-          <span class="badge badge-green">纯只读 · 不修改存档</span>
+          <b style="color:var(--gold);font-size:12px">存档读取</b>
+          <span class="help-tip" tabindex="0" data-tip="纯只读扫描 %LOCALAPPDATA%\KoeiTecmo\NIOH3\Savedata\ 或手动选择 SAVEDATA.BIN，绝不修改存档。">?</span>
         </div>
         <div class="row-actions">
-          <button class="small primary" onclick="scanLocalSaves()">自动扫描本机存档</button>
+          <button class="small primary" onclick="scanLocalSaves()">扫描本机存档</button>
           <label class="small" style="display:inline-flex;flex-direction:row;align-items:center;gap:6px;padding:4px 10px;border:1px solid var(--border);border-radius:6px;background:var(--panel-2);color:var(--text);cursor:pointer">
-            选择 SAVEDATA.BIN
+            选择文件
             <input id="saveFileInput" type="file" accept=".bin,.BIN" style="display:none" onchange="loadSaveFromFile(this)">
           </label>
         </div>
       </div>
 
-      <div id="saveSelectRow" class="row-actions hidden" style="margin-bottom:8px">
-        <select id="saveSlotSelect" style="flex:1;min-width:260px"></select>
-        <button class="small" onclick="loadScrollsFromSelectedSave()">读取该槽位绘卷</button>
+      <div id="saveSelectRow" class="row-actions hidden" style="margin-top:6px">
+        <select id="saveSlotSelect" style="flex:1;min-width:240px"></select>
+        <button class="small" onclick="loadScrollsFromSelectedSave()">读取</button>
       </div>
       <div id="saveStatus"></div>
       <div id="saveFilterRow" class="row-actions hidden" style="margin:6px 0">
-        <input id="saveScrollFilter" placeholder="搜索词条名 / Seed / 类型..." oninput="renderSaveScrollTable()" style="width:240px">
+        <input id="saveScrollFilter" placeholder="筛选词条 / 种子 / 类型" oninput="renderSaveScrollTable()" style="width:220px">
         <span id="saveScrollCount" style="font-size:12px;color:var(--muted)"></span>
       </div>
-      <div id="saveScrollTableWrap" class="table-wrap hidden" style="max-height:260px">
+      <div id="saveScrollTableWrap" class="table-wrap hidden" style="max-height:240px">
         <table>
-          <thead><tr><th>槽位</th><th>绘卷 / 稀有度</th><th>Seed</th><th>Counter / Pity / 次数</th><th>词条列表</th><th>操作</th></tr></thead>
+          <thead><tr><th>槽位</th><th>绘卷</th><th>绘卷种子</th><th>洗练 / 添画 / 剩余次数</th><th>词条</th><th>操作</th></tr></thead>
           <tbody id="saveScrollTableBody"></tbody>
         </table>
       </div>
     </div>
 
-    <details style="margin-top:8px">
-      <summary>高级：手动粘贴 232 字节 Record Hex</summary>
-      <div style="display:flex;gap:8px;margin-top:6px;flex-wrap:wrap">
-        <textarea id="cfgRecordHex" rows="2" style="flex:1;min-width:260px" placeholder="粘贴 464 位十六进制 Record 字符串..."></textarea>
-        <button onclick="initFromHex()">从 Hex 载入</button>
-      </div>
-    </details>
     <div id="globalMsg"></div>
   </section>
 
-  <!-- Tabs -->
+  <!-- Tabs (Only 2 main tabs) -->
   <div class="tabs">
-    <button class="tab-btn active" data-tab="sim" onclick="switchTab('sim')">1. 交互式洗词条模拟</button>
-    <button class="tab-btn" data-tab="plan" onclick="switchTab('plan')">2. 词条池扫描 & 洗练顺序规划</button>
-    <button class="tab-btn" data-tab="info" onclick="switchTab('info')">3. 机制验证 & 数据校验</button>
+    <button class="tab-btn active" data-tab="sim" onclick="switchTab('sim')">1. 洗词条模拟</button>
+    <button class="tab-btn" data-tab="plan" onclick="switchTab('plan')">2. 路径规划与扫描</button>
   </div>
 
-  <!-- Tab 1: Interactive Simulator -->
+  <!-- Tab 1: Aligned Slot Comparison Simulator -->
   <section id="tab-sim">
     <div class="card">
-      <div class="row-actions" style="justify-content:space-between;margin-bottom:6px">
-        <h2 style="margin:0">时间线（点击可回退分叉测试）</h2>
+      <div class="row-actions" style="justify-content:space-between">
         <div class="row-actions">
-          <label style="flex-direction:row;align-items:center;gap:6px">
-            手动 Counter:
-            <input id="manualCounter" type="number" min="0" max="65535" style="width:74px;padding:3px 6px">
+          <h2 style="margin:0">时间线</h2>
+          <span class="help-tip" tabindex="0" data-tip="点击任意历史节点可回退并测试其他分支。">?</span>
+          <div id="timeline" class="timeline"></div>
+        </div>
+        <div class="row-actions">
+          <label style="flex-direction:row;align-items:center;gap:4px">洗练次数
+            <input id="manualCounter" type="number" min="0" max="65535" style="width:68px;padding:3px 6px">
           </label>
-          <label style="flex-direction:row;align-items:center;gap:6px">
-            添画 Pity:
-            <input id="manualPity" type="number" min="0" max="255" style="width:60px;padding:3px 6px">
+          <button class="small" id="inferOpen" disabled onclick="openInference()">高级：反推洗练次数</button>
+          <label style="flex-direction:row;align-items:center;gap:4px">添画
+            <select id="manualPaintingDone" style="width:auto;padding:3px 6px">
+              <option value="0">未完成</option>
+              <option value="1">已完成</option>
+            </select>
           </label>
-          <button class="small" onclick="applyManualMeta()">应用状态</button>
+          <span class="help-tip" tabindex="0" data-tip="每张绘卷最多只能添画一次。">?</span>
+          <button class="small" onclick="applyManualMeta()">应用</button>
         </div>
       </div>
-      <div id="timeline" class="timeline"></div>
     </div>
 
-    <div class="two-col">
-      <div class="card">
-        <h2>当前绘卷状态</h2>
-        <div id="scrollMeta" class="kv-strip"></div>
-        <div id="slotList" class="slot-list"></div>
-        <div id="ftBox" style="margin-top:10px"></div>
+    <div class="card">
+      <div class="row-actions" style="justify-content:space-between;margin-bottom:8px">
+        <h2 style="margin:0">词条对照与本轮结算
+          <span class="help-tip" tabindex="0" data-tip="左右按同一槽位对齐。每次通关后无论是否替换，洗练次数都会 +1；替换不同槽位会进入不同的后续结果。">?</span>
+        </h2>
+        <div id="paintingStatusBadge"></div>
       </div>
+      <div id="scrollMeta" class="kv-strip"></div>
+      <div id="inferNote" class="notice warn hidden"></div>
+      <div id="ftBox"></div>
 
-      <div class="card">
-        <h2>本轮通关结算（确定性预览）</h2>
-        <div id="roundMeta" class="kv-strip"></div>
-        <div id="paintingBox"></div>
-        <h3>请选择本轮操作（无论是否替换，Counter 都会 +1）：</h3>
-        <div id="choiceList"></div>
+      <div class="compare-head">
+        <div>当前词条</div>
+        <div>本轮可洗出</div>
       </div>
+      <div id="compareList" class="compare-list"></div>
+      <div id="skipActionRow"></div>
     </div>
   </section>
 
-  <!-- Tab 2: Scanner & Planner -->
+  <!-- Tab 2: Planner & Scanner -->
   <section id="tab-plan" class="hidden">
     <div class="card">
-      <h2>目标词条洗练顺序规划器</h2>
-      <div class="notice info">
-        提示：仁王3中每个星号词条（深奥/精髓并存）在数据表里都有 A/B 两个同名 ID。点击下方快捷标签或搜索添加后，规划器默认按<b>同名词条组</b>匹配任意一种，并自动规避与固定词条（槽位1）或彼此之间的互斥冲突。
+      <h2>目标词条规划
+        <span class="help-tip" tabindex="0" data-tip="星号词条自动匹配同名 A/B 双 ID。搜索或点击时即时检测与主词条/已锁槽位/已选目标的互斥冲突。">?</span>
+      </h2>
+
+      <div class="row-actions">
+        <label for="planStart">规划与扫描起点</label>
+        <select id="planStart" style="max-width:100%" onchange="jumpHistory(Number(this.value))"></select>
+        <span class="slot-meta">与模拟时间线同步</span>
       </div>
-      <h3>快捷选择星号词条（20个 ID / 10组）</h3>
+      <div class="notice info">同名数值词条优先选择模拟器数值较高的版本。找不到全高档方案时，依次允许 1 条、2 条或更多目标降档。颜色表示游戏品级。</div>
+      <h3>星号词条</h3>
       <div id="starChips" class="chip-grid"></div>
 
-      <h3>搜索添加任意可洗词条</h3>
+      <h3>搜索添加</h3>
       <div class="row-actions">
-        <input id="effectSearch" placeholder="输入关键词搜索，如 深奥 / 攻击 / 精力 / 敏捷..." style="flex:1;min-width:220px" oninput="renderEffectDropdown()">
-        <select id="effectSelect" style="min-width:240px"></select>
-        <button onclick="addSelectedEffect()">添加目标</button>
+        <input id="effectSearch" placeholder="搜索词条名" style="flex:1;min-width:200px" oninput="renderEffectDropdown()">
+        <select id="effectSelect" style="min-width:240px" onchange="renderEffectConflictHint()"></select>
+        <button onclick="addSelectedEffect()">添加</button>
       </div>
+      <div id="effectConflictHint"></div>
 
-      <h3>已选目标词条（可设置最低分位 %）</h3>
-      <div id="selectedTargets" class="chip-grid" style="min-height:28px"></div>
+      <h3>已选目标</h3>
+      <div id="selectedTargets" class="chip-grid" style="min-height:24px"></div>
 
-      <h3>槽位保护设置（规划时不洗掉以下词条）</h3>
-      <div style="background:var(--panel-2);border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin-bottom:10px">
-        <div class="row-actions" style="gap:16px;margin-bottom:8px">
+      <h3>槽位保护
+        <span class="help-tip" tabindex="0" data-tip="规划与扫描时不会替换锁定槽位。恩宠槽按属性动态跟踪，添画顺延后不会误锁新添画出的词条。">?</span>
+      </h3>
+      <div style="background:var(--panel-2);border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin-bottom:10px">
+        <div class="row-actions" style="gap:16px;margin-bottom:6px">
           <label style="flex-direction:row;align-items:center;gap:6px;color:var(--text);cursor:pointer">
             <input id="planLockSlot2" type="checkbox" style="width:auto" onchange="syncSlot2Checkbox()">
-            <span id="planLockSlot2Label">锁定槽位 2（保留三界六道指引 / 二号位）</span>
+            <span id="planLockSlot2Label">锁槽2</span>
           </label>
           <label style="flex-direction:row;align-items:center;gap:6px;color:var(--text);cursor:pointer">
             <input id="planLockGrace" type="checkbox" checked style="width:auto" onchange="renderPlanLockChips()">
-            <span id="planLockGraceLabel">锁定恩宠槽（添画后自动随恩宠顺延，不误锁新添画槽位）</span>
+            <span id="planLockGraceLabel">锁恩宠</span>
           </label>
         </div>
-        <div style="font-size:11px;color:var(--muted);margin-bottom:6px">也可点击下方槽位标签额外锁定其他词条（槽位1为游戏原生固定；恩宠槽随添画动态跟踪）：</div>
         <div id="planLockChips" class="chip-grid" style="margin:0"></div>
       </div>
 
-      <div class="form-grid" style="margin-top:10px">
-        <label>最大搜索轮数 (1~25)
+      <div class="form-grid">
+        <label>最大轮数
           <input id="planMaxRounds" type="number" min="1" max="25" value="12">
         </label>
-        <label>Beam 宽度 (50~1500)
+        <label><span style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap">搜索精细度 <span class="help-tip" tabindex="0" data-tip="数值越大越容易找到更短的方案，耗时略增。">?</span></span>
           <input id="planBeam" type="number" min="50" max="1500" value="350">
         </label>
-        <label style="flex-direction:row;align-items:center;gap:6px;padding-bottom:8px">
+        <label style="flex-direction:row;align-items:center;gap:6px;padding-bottom:7px;color:var(--text)">
           <input id="planLockMatched" type="checkbox" checked style="width:auto">
-          锁定已命中目标槽位（除非出更高分位）
+          保留已命中槽位
+          <span class="help-tip" tabindex="0" data-tip="保护已命中的首选版本，仅允许同一目标提升分位。低档版本仍可替换；要保留原词条，请单独锁槽。">?</span>
+        </label>
+        <label style="flex-direction:row;align-items:center;gap:6px;padding-bottom:7px;color:var(--gold)">
+          <input id="planMaximize" type="checkbox" style="width:auto" onchange="syncMaximize()" aria-describedby="maximizeHint">
+          追求极限
         </label>
         <div>
-          <button class="primary" style="width:100%" id="btnPlan" onclick="runPlan()">规划最短洗练顺序</button>
+          <button class="primary" style="width:100%" id="btnPlan" onclick="runPlan()">规划顺序</button>
         </div>
       </div>
-      <div id="planResult" style="margin-top:12px"></div>
+      <div id="maximizeHint" class="notice info hidden">优先减少降档，再比较各目标数值达到上限的比例，最后比较轮数。未手动锁定的目标可暂时换掉，最终必须全部找齐。搜索可能耗时更长。</div>
+      <div id="planOrigin" role="status"></div>
+      <div id="planResult" style="margin-top:10px"></div>
     </div>
 
     <div class="card">
       <div class="row-actions" style="justify-content:space-between">
-        <h2 style="margin:0">未来 N 轮可达词条池扫描</h2>
+        <h2 style="margin:0">可达词条扫描
+          <span class="help-tip" tabindex="0" data-tip="扫描未来几轮内可洗出或添画出的词条及最快路径，遵循上方槽位保护设置。">?</span>
+        </h2>
         <div class="row-actions">
-          <label style="flex-direction:row;align-items:center;gap:6px">
-            深度 (轮):
+          <label style="flex-direction:row;align-items:center;gap:5px">扫描轮数
             <select id="scanDepth">
               <option value="1">1 轮</option>
               <option value="2">2 轮</option>
@@ -480,61 +659,100 @@
               <option value="5">5 轮</option>
             </select>
           </label>
-          <button class="primary" id="btnScan" onclick="runScan()">开始扫描</button>
+          <button class="primary" id="btnScan" onclick="runScan()">扫描</button>
         </div>
       </div>
-      <div id="scanSummary" style="margin-top:8px"></div>
-      <div id="scanFilterRow" class="row-actions hidden" style="margin:8px 0">
-        <input id="scanFilterText" placeholder="过滤词条名..." oninput="renderScanTable()" style="width:200px">
-        <label style="flex-direction:row;align-items:center;gap:5px">
-          <input id="scanStarOnly" type="checkbox" onchange="renderScanTable()" style="width:auto"> 仅星号词条
+      <div id="scanSummary" style="margin-top:6px"></div>
+      <div id="scanFilterRow" class="row-actions hidden" style="margin:6px 0">
+        <input id="scanFilterText" placeholder="过滤词条名" oninput="renderScanTable()" style="width:180px">
+        <label style="flex-direction:row;align-items:center;gap:5px;color:var(--text)">
+          <input id="scanStarOnly" type="checkbox" onchange="renderScanTable()" style="width:auto"> 仅星号
         </label>
       </div>
       <div id="scanTableWrap" class="table-wrap hidden">
         <table>
-          <thead><tr><th>星</th><th>词条名 (ID)</th><th>最早轮次</th><th>来源</th><th>最佳分位 / 数值</th><th>最短洗出路径</th></tr></thead>
+          <thead><tr><th>星</th><th>词条 (ID)</th><th>最早</th><th>来源</th><th>最佳分位/值</th><th>最短路径</th></tr></thead>
           <tbody id="scanTableBody"></tbody>
         </table>
       </div>
-      <details id="theoPoolWrap" class="hidden" style="margin-top:10px">
-        <summary id="theoPoolSummary">查看本绘卷理论全合法洗练词条池</summary>
+      <details id="theoPoolWrap" class="hidden" style="margin-top:8px">
+        <summary id="theoPoolSummary">理论词条池</summary>
         <div class="table-wrap" style="margin-top:6px">
           <table>
-            <thead><tr><th>星</th><th>词条名 (ID)</th><th>分类</th><th>权重</th><th>基础占比</th><th>与固定词条冲突</th></tr></thead>
+            <thead><tr><th>星</th><th>词条 (ID)</th><th>分类</th><th>权重</th><th>占比</th><th>状态</th></tr></thead>
             <tbody id="theoPoolBody"></tbody>
           </table>
         </div>
       </details>
     </div>
   </section>
-
-  <!-- Tab 3: Mechanics & Verification -->
-  <section id="tab-info" class="hidden">
-    <div class="card">
-      <h2>已验证的仁王3绘卷洗词条机制</h2>
-      <ul style="color:var(--text);line-height:1.8;padding-left:20px">
-        <li><b>100% 确定性伪随机（不是真随机）：</b>使用 32 位 LCG <code>state = (state * 69069 + 1) mod 2³²</code>，<code>high_word = state >> 16</code>。</li>
-        <li><b>和仁王2的关键差异：</b>仁王3<b>没有</b>每张绘卷绑定的小型隐藏词条池。每次洗词条都从<b>完整的合法绘卷词条池</b>（<code>ord 901</code> 中 110 行，排除 9 个战界初生特殊词条后共约 101 个，包含全部 20 个星号词条）按权重抽取，再剔除 <code>old</code>（本槽旧词条）、<code>prior_groups</code>（其他槽位 + 本轮前面已生成的候选词条）和分类容量上限。</li>
-        <li><b>核心种子公式 (<code>0x24FF688</code>)：</b><br>
-          <code>state = low32(d + c + rarity * c * (d >> 16) + 7 * (slot << 16) + sum(raw_id * min(roll, 100)))</code><br>
-          初始化后先丢弃 <code>(slot + c) &amp; 31</code> 次 <code>high_word()</code>，若替换现有槽位且分类池非空则再消耗 1 次分类抽取，然后按权重抽词条并用 <code>2 × index(46)</code> 计算分位值。</li>
-        <li><b>关键操作规律：</b><b>每次通关 <code>Counter (record+0x0C)</code> 都会 +1，即使选择「不替换词条」。</b>替换不同槽位会改变 <code>sum(raw_id * roll)</code> 和互斥组，从而进入完全不同的后续分支树。</li>
-        <li><b>添画（额外词条槽）：</b>独立由 <code>~(seed &amp; 0x0FFFFFFF)</code> 和 <code>pity (record+0x32)</code> 决定，阈值依次为 <code>29.99% / 45.00% / 59.99% / 75.00% / 90.00% / 100.00%</code>。触发时使用<b>本轮选择之后</b>的新槽位和 <code>c+1</code> 在非揭秘权重列 (<code>59/61</code>) 下抽取，插入恩宠前。</li>
-        <li><b>画龙点睛（R4→R5）：</b>独立由 <code>+(seed &amp; 0x0FFFFFFF)</code> 和 ID=1 占位槽位的 <code>roll</code> 保底值决定，阈值依次为 <code>19.99%..89.99%</code>，上限 <code>90.00%</code>。成功后替换 ID=1 为恩宠；升至 R5 时通过 <code>0x250008C</code> 把现有非恩宠词条分位重新按 <code>[90, 100]</code> 取最大值升级。</li>
-      </ul>
-    </div>
-    <div class="card">
-      <h2>本地游戏数据表 SHA-256 校验状态</h2>
-      <div id="tableCheckList" class="table-wrap"></div>
-    </div>
-  </section>
 </main>
+
+<dialog id="inferModal" class="modal-dialog" aria-labelledby="inferTitle" aria-describedby="inferHint">
+  <div class="modal-head">
+    <h2 id="inferTitle">反推洗练次数</h2>
+    <button class="small" type="button" onclick="$('inferModal').close()">关闭</button>
+  </div>
+  <div id="inferMeta" class="kv-strip"></div>
+  <p id="inferHint">先按绘卷顺序填写左侧当前词条，再填右侧本轮候选。至少填第一个可洗槽位的候选，建议填满。<br><span id="inferPaintHint"></span></p>
+  <form id="inferForm" novalidate autocomplete="off">
+    <fieldset id="inferFields">
+      <div class="infer-line infer-head" aria-hidden="true">
+        <span>槽</span><span>当前词条</span><span>本轮候选</span>
+      </div>
+      <div id="inferRows"></div>
+      <div id="inferNames" role="listbox" aria-label="词条名称" hidden></div>
+      <label class="infer-same"><input id="inferSame" type="checkbox">同名重算（洗回过同名词条或不确定时勾选）</label>
+      <section id="inferNext" hidden>
+        <div class="row-actions" style="justify-content:space-between">
+          <h3>第二轮核对</h3>
+          <button type="button" class="small" onclick="showFollowup(false)">返回单轮反推</button>
+        </div>
+        <div class="notice info">在游戏里选择「不替换词条」，只推进一次。保留上面的第一轮记录，把下一轮候选名称填在下方。已经推进过就直接填，不要再推进。</div>
+        <label id="inferPaintChoice" class="infer-same"><input type="checkbox" id="inferPaintedNow" onchange="toggleNextPaint()">这一步触发了添画</label>
+        <div id="inferNextRows" class="form-grid"></div>
+        <div id="inferNewPaint" class="form-grid" hidden>
+          <label>新添画的词条<input id="inferPaintName" data-names></label>
+          <label>新增槽的下一轮候选<input id="inferPaintOffer" data-names placeholder="选填"></label>
+        </div>
+      </section>
+      <div class="row-actions infer-actions">
+        <label>最大洗练次数<input id="inferMax" inputmode="numeric" size="9" value="100"></label>
+        <button class="primary" id="inferRun" type="submit">开始反推</button>
+      </div>
+    </fieldset>
+    <div id="inferStatus" role="status"></div>
+    <button type="button" class="small primary" id="inferAdvance" hidden onclick="showFollowup(true)">用下一轮候选继续筛选</button>
+    <div id="inferResults"></div>
+    <div class="notice warn">未添画时，保底按 0 起算，添画预测仅供参考。</div>
+  </form>
+</dialog>
+
+<!-- Mechanics & Data Verification Modal -->
+<div id="infoModal" class="modal-backdrop hidden" onclick="if(event.target===this) closeInfoModal()">
+  <div class="modal-dialog">
+    <div class="modal-head">
+      <h2>机制说明与数据校验</h2>
+      <button class="small" onclick="closeInfoModal()">关闭</button>
+    </div>
+    <ul style="color:var(--text);line-height:1.75;padding-left:18px;margin-top:0;font-size:13px">
+      <li><b>确定性 LCG：</b><code>state = (state * 69069 + 1) mod 2³²</code>，<code>high_word = state >> 16</code>。</li>
+      <li><b>与仁王2差异：</b>无小型隐藏词条池；每轮从完整合法池（约 101 个，含 20 个星号 ID）按权重抽取，剔除旧词条、互斥组与分类上限。</li>
+      <li><b>核心公式 (<code>0x24FF688</code>)：</b><code>low32(d + c + rarity * c * (d >> 16) + 7 * (slot << 16) + sum(raw_id * min(roll, 100)))</code>，丢弃 <code>(slot + c) &amp; 31</code> 次抽样后抽取。</li>
+      <li><b>推进规则：</b>每轮通关 <code>Counter</code> 均 +1（包括不替换词条）。</li>
+      <li><b>添画：</b><code>~(seed &amp; 0x0FFFFFFF)</code> + <code>pity</code>，门槛 <code>2999/4500/5999/7500/9000/10000</code>；触发后按新槽位与 <code>c+1</code> 在非揭秘列抽取并插入恩宠前。</li>
+      <li><b>画龙点睛：</b><code>+(seed &amp; 0x0FFFFFFF)</code> + ID=1 <code>roll</code>，门槛 <code>1999..8999/9000</code>；升 R5 时按 <code>[90, 100]</code> 取最大分位。</li>
+    </ul>
+    <h3 style="color:var(--gold);margin:12px 0 6px;font-size:13px">本地数据表 SHA-256 校验</h3>
+    <div id="tableCheckList" class="table-wrap"></div>
+  </div>
+</div>
 
 <script>
 let META = null;
 let HISTORY = []; // [{label, state, prediction}]
 let HIST_IDX = -1;
-let SELECTED_TARGETS = []; // [{name, effect_ids, min_roll, star}]
+let SELECTED_TARGETS = []; // [{name, effect_ids, star}]
 let LOCKED_SLOTS = new Set(); // user-locked 0-based non-grace slot indices
 let LAST_LOCK_SCROLL_KEY = null;
 let LAST_SCAN = null;
@@ -548,9 +766,12 @@ function esc(s) {
 }
 
 function showMsg(text, kind = "info") {
-  const box = $("globalMsg");
-  box.innerHTML = text ? `<div class="notice ${kind}">${esc(text)}</div>` : "";
+  $("globalMsg").innerHTML = text ? `<div class="notice ${kind}">${esc(text)}</div>` : "";
 }
+
+function openInfoModal() { $("infoModal").classList.remove("hidden"); }
+function closeInfoModal() { $("infoModal").classList.add("hidden"); }
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeInfoModal(); });
 
 async function api(url, method = "GET", body = null) {
   const opts = { method, headers: {} };
@@ -566,29 +787,82 @@ async function api(url, method = "GET", body = null) {
 
 function switchTab(name) {
   document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
-  ["sim", "plan", "info"].forEach((t) => $(`tab-${t}`).classList.toggle("hidden", t !== name));
+  ["sim", "plan"].forEach((t) => $(`tab-${t}`).classList.toggle("hidden", t !== name));
+}
+
+function effectName(effect) {
+  const colors = ["白", "黄", "蓝", "紫", "绿", "橙"];
+  const grade = effect.color_grade;
+  if (!colors[grade]) return esc(effect.name);
+  return `<span class="effect-${grade}" title="${colors[grade]}色词条">${esc(effect.name)}</span>`;
+}
+
+function getCatItem(name) {
+  return META && META.effect_catalog ? META.effect_catalog.find((c) => c.name === name) : null;
+}
+
+function variantsConflict(v1, v2) {
+  return (
+    v1.group_key === v2.group_key ||
+    ((v1.conflict_lo | 0) & (v2.conflict_lo | 0)) !== 0 ||
+    ((v1.conflict_hi | 0) & (v2.conflict_hi | 0)) !== 0
+  );
+}
+
+function getEffectConflict(catItem) {
+  if (!catItem) return null;
+  const variants = catItem.variants || (catItem.group_keys || []).map((g) => ({
+    effect_id: catItem.effect_ids[0], group_key: g, conflict_lo: 0, conflict_hi: 0
+  }));
+  const cur = currentEntry();
+  if (cur && cur.state && Array.isArray(cur.state.slots)) {
+    const protectedSlots = cur.state.slots.filter((s) => s.locked || LOCKED_SLOTS.has(s.slot));
+    for (const s of protectedSlots) {
+      const slotVec = {
+        group_key: s.group_key,
+        conflict_lo: s.conflict_lo || 0,
+        conflict_hi: s.conflict_hi || 0,
+      };
+      const allConflict = variants.length > 0 && variants.every((v) => variantsConflict(v, slotVec));
+      if (allConflict) {
+        if (catItem.effect_ids.includes(s.effect_id)) {
+          return { kind: "satisfied", text: `已在槽${s.slot + 1}` };
+        }
+        const tag = s.locked ? "主词条" : "已锁";
+        return { kind: "conflict", text: `与${tag}槽${s.slot + 1}「${s.name}」冲突` };
+      }
+    }
+  }
+  for (const t of SELECTED_TARGETS) {
+    if (t.name === catItem.name) continue;
+    const other = getCatItem(t.name);
+    if (!other || !other.variants || !variants.length) continue;
+    const hasCompat = variants.some((v1) => other.variants.some((v2) => !variantsConflict(v1, v2)));
+    if (!hasCompat) {
+      return { kind: "conflict", text: `与已选「${t.name}」冲突` };
+    }
+  }
+  return null;
 }
 
 async function loadMeta() {
   try {
     META = await api("/api/meta");
     const ok = META.exact_tables_match;
-    const hasSlotLock = Array.isArray(META.capabilities) && META.capabilities.includes("slot_lock");
+    $("planMaximize").disabled = !META.capabilities?.includes("maximize_values");
+    const hasSlotLock = !$("planMaximize").disabled && Array.isArray(META.capabilities) && META.capabilities.includes("slot_lock") && META.capabilities.includes("value_tiers");
     $("statusBadges").innerHTML = `
-      <span class="badge ${ok ? 'badge-green' : 'badge-gold'}">表校验 ${META.tables_matched}/${META.tables_total}</span>
-      <span class="badge badge-blue">可洗词条 ${META.effect_catalog.length} 组</span>
-      ${hasSlotLock ? '<span class="badge badge-green">锁定保护已就绪</span>' : '<span class="badge badge-red">后端版本过旧</span>'}
+      <span class="badge ${ok ? 'badge-green' : 'badge-gold'}">校验 ${META.tables_matched}/${META.tables_total}</span>
+      ${hasSlotLock ? '<span class="badge badge-green">锁定就绪</span>' : '<span class="badge badge-red">后端过旧</span>'}
     `;
-    renderStarChips();
-    renderEffectDropdown();
     renderTableChecks();
     await initScroll();
     if (!hasSlotLock) {
-      showMsg("检测到当前连接的是旧版后台进程（不支持槽位锁定/动态恩宠保护）！请关闭所有已打开的模拟器黑框窗口，然后重新双击 启动模拟器.bat。", "err");
+      showMsg("检测到旧版后台进程，请关闭所有黑框窗口后重启 启动模拟器.bat。", "err");
     }
   } catch (e) {
-    $("statusBadges").innerHTML = `<span class="badge badge-red">加载失败</span>`;
-    showMsg("无法加载本地数据: " + e.message, "err");
+    $("statusBadges").innerHTML = `<span class="badge badge-red">连接失败</span>`;
+    showMsg("加载失败: " + e.message, "err");
   }
 }
 
@@ -602,22 +876,54 @@ function renderTableChecks() {
       <td class="mono" style="font-size:11px;color:var(--muted)">${esc(v.sha256.slice(0, 20))}...</td>
     </tr>
   `).join("");
-  $("tableCheckList").innerHTML = `<table><thead><tr><th>表名</th><th>Ordinal</th><th>行数</th><th>SHA-256 校验</th><th>摘要前缀</th></tr></thead><tbody>${rows}</tbody></table>`;
+  $("tableCheckList").innerHTML = `<table><thead><tr><th>表名</th><th>Ordinal</th><th>行数</th><th>校验</th><th>SHA-256</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+function refreshTargetUI() {
+  if (!META) return;
+  renderStarChips();
+  renderEffectDropdown();
+  renderSelectedTargets();
 }
 
 function renderStarChips() {
   $("starChips").innerHTML = META.star_families.map((c) => {
     const sel = SELECTED_TARGETS.some((t) => t.name === c.name);
-    return `<button class="chip star-chip ${sel ? 'selected' : ''}" onclick="toggleTargetByName('${esc(c.name)}')">★ ${esc(c.name)}</button>`;
+    const conf = getEffectConflict(c);
+    const isConf = conf && conf.kind === "conflict";
+    const title = conf ? ` title="${esc(conf.text)}"` : "";
+    return `<button class="chip star-chip ${sel ? 'selected' : ''} ${isConf ? 'conflict' : ''}"${title} onclick="toggleTargetByName('${esc(c.name)}')">★ ${esc(c.name)}${isConf ? ' !' : ''}</button>`;
   }).join("");
 }
 
 function renderEffectDropdown() {
+  const prevVal = $("effectSelect").value;
   const q = $("effectSearch").value.trim().toLowerCase();
-  const list = META.effect_catalog.filter((c) => !q || c.name.toLowerCase().includes(q) || c.effect_hexes.some((h) => h.toLowerCase().includes(q)));
-  $("effectSelect").innerHTML = list.map((c) =>
-    `<option value="${esc(c.name)}">${c.star ? '★ ' : ''}${esc(c.name)} (${c.effect_hexes.join('/')})</option>`
-  ).join("");
+  const list = META.effect_catalog.filter((c) => !q || c.name.toLowerCase().includes(q) || false);
+  $("effectSelect").innerHTML = list.map((c) => {
+    const conf = getEffectConflict(c);
+    const prefix = conf ? (conf.kind === "conflict" ? "[冲突] " : "[已有] ") : "";
+    return `<option value="${esc(c.name)}">${prefix}${c.star ? '★ ' : ''}${esc(c.name)}</option>`;
+  }).join("");
+  if (prevVal && list.some((c) => c.name === prevVal)) {
+    $("effectSelect").value = prevVal;
+  }
+  renderEffectConflictHint();
+}
+
+function renderEffectConflictHint() {
+  const name = $("effectSelect").value;
+  const box = $("effectConflictHint");
+  if (!name || SELECTED_TARGETS.some(t => t.name === name)) { box.replaceChildren(); return; }
+  const c = getCatItem(name);
+  const conf = getEffectConflict(c);
+  if (!conf) {
+    box.innerHTML = "";
+  } else if (conf.kind === "conflict") {
+    box.innerHTML = `<div class="notice err">${esc(conf.text)}</div>`;
+  } else {
+    box.innerHTML = `<div class="notice info">${esc(conf.text)}</div>`;
+  }
 }
 
 function toggleTargetByName(name) {
@@ -625,12 +931,12 @@ function toggleTargetByName(name) {
   if (idx >= 0) {
     SELECTED_TARGETS.splice(idx, 1);
   } else {
-    const c = META.effect_catalog.find((x) => x.name === name);
+    const c = getCatItem(name);
     if (!c) return;
-    SELECTED_TARGETS.push({ name: c.name, effect_ids: c.effect_ids, min_roll: 0, star: c.star });
+    SELECTED_TARGETS.push({ name: c.name, effect_ids: c.effect_ids, star: c.star });
   }
-  renderStarChips();
-  renderSelectedTargets();
+  refreshTargetUI();
+  if (idx < 0) $("effectConflictHint").replaceChildren();
 }
 
 function addSelectedEffect() {
@@ -639,23 +945,344 @@ function addSelectedEffect() {
   if (!SELECTED_TARGETS.some((t) => t.name === name)) toggleTargetByName(name);
 }
 
-function updateTargetRoll(idx, val) {
-  SELECTED_TARGETS[idx].min_roll = Math.max(0, Math.min(100, parseInt(val, 10) || 0));
-}
-
 function renderSelectedTargets() {
   if (!SELECTED_TARGETS.length) {
-    $("selectedTargets").innerHTML = `<span style="color:var(--muted);font-size:12px">尚未选择目标词条</span>`;
+    $("selectedTargets").innerHTML = `<span style="color:var(--muted);font-size:12px">未选择</span>`;
     return;
   }
-  $("selectedTargets").innerHTML = SELECTED_TARGETS.map((t, i) => `
-    <span class="target-pill">
-      ${t.star ? '★' : ''} ${esc(t.name)}
-      <span style="font-size:11px;color:var(--muted)">最低分位</span>
-      <input type="number" min="0" max="100" value="${t.min_roll}" onchange="updateTargetRoll(${i}, this.value)">%
-      <span class="rm" onclick="toggleTargetByName('${esc(t.name)}')">×</span>
-    </span>
-  `).join("");
+  $("selectedTargets").innerHTML = SELECTED_TARGETS.map((t) => {
+    const c = getCatItem(t.name);
+    const conf = getEffectConflict(c);
+    const isConf = conf && conf.kind === "conflict";
+    const tip = conf ? ` title="${esc(conf.text)}"` : "";
+    return `
+      <span class="target-pill ${isConf ? 'conflict' : ''}"${tip}>
+        ${t.star ? '★' : ''} ${esc(t.name)}${isConf ? ` (${esc(conf.text)})` : ''}
+        <button type="button" class="rm" aria-label="移除${esc(t.name)}" onclick="toggleTargetByName('${esc(t.name)}')">×</button>
+      </span>
+    `;
+  }).join("");
+}
+
+let inferBase = null;
+let inferCanPaint = false;
+let inferDraft = null;
+let inferRequest = 0;
+let inferNote = "";
+
+// One popup for all rounds. Reopening shows every option, typing filters it.
+const nameList = $("inferNames");
+let nameInput = null;
+let activeName = -1;
+
+function closeNames() {
+  if (nameInput) {
+    nameInput.setAttribute("aria-expanded", "false");
+    nameInput.removeAttribute("aria-activedescendant");
+  }
+  nameInput = null;
+  activeName = -1;
+  nameList.hidden = true;
+}
+
+function highlightName(index) {
+  nameList.children[activeName]?.classList.remove("active");
+  activeName = index;
+  const option = nameList.children[index];
+  if (!option) return;
+  option.classList.add("active");
+  nameInput.setAttribute("aria-activedescendant", option.id);
+  if (option.offsetTop < nameList.scrollTop) nameList.scrollTop = option.offsetTop;
+  else if (option.offsetTop + option.offsetHeight > nameList.scrollTop + nameList.clientHeight)
+    nameList.scrollTop = option.offsetTop + option.offsetHeight - nameList.clientHeight;
+}
+
+function openNames(input, filter = "") {
+  closeNames();
+  const names = META.effect_catalog.map(x => x.name);
+  const index = input.closest(".infer-line")?.dataset.index;
+  const initial = inferBase.slots[index];
+  if (input.name === "effect_name" && initial && !names.includes(initial.name)) names.unshift(initial.name);
+  const choices = names.filter(name => name.includes(filter.trim()));
+  if (!choices.length || (filter && choices.length === 1 && choices[0] === filter)) return;
+  nameList.dataset.filtered = filter ? "yes" : "no";
+  nameInput = input;
+  input.setAttribute("aria-expanded", "true");
+  nameList.innerHTML = choices.map((name, i) =>
+    `<div role="option" id="inferOption${i}" aria-selected="${name === input.value}">${esc(name)}</div>`
+  ).join("");
+  const rect = input.getBoundingClientRect();
+  const below = innerHeight - rect.bottom;
+  const up = below < 230 && rect.top > below;
+  Object.assign(nameList.style, {
+    width: rect.width + "px", left: rect.left + "px",
+    top: up ? "auto" : (rect.bottom + 3) + "px",
+    bottom: up ? (innerHeight - rect.top + 3) + "px" : "auto",
+    maxHeight: Math.min(248, Math.max(60, (up ? rect.top : below) - 12)) + "px"
+  });
+  nameList.hidden = false;
+  nameList.scrollTop = 0;
+  highlightName(choices.indexOf(input.value));
+}
+
+function chooseName(option) {
+  const input = nameInput;
+  if (!input || !option) return;
+  closeNames();
+  input.value = option.textContent;
+  input.dispatchEvent(new Event("input", {bubbles:true}));
+  closeNames();
+  input.focus();
+}
+
+function setupNames(root) {
+  for (const input of root.querySelectorAll("input[data-names]")) {
+    const box = document.createElement("span");
+    box.className = "name-picker";
+    input.before(box);
+    box.append(input);
+    input.setAttribute("role", "combobox");
+    input.setAttribute("aria-controls", "inferNames");
+    input.setAttribute("aria-autocomplete", "list");
+    input.setAttribute("aria-expanded", "false");
+    input.addEventListener("click", () => {
+      if (nameInput === input && nameList.dataset.filtered === "no") closeNames();
+      else { input.select(); openNames(input); }
+    });
+    input.addEventListener("input", e => {
+      if (e.isTrusted && !e.isComposing) input.value.trim() ? openNames(input, input.value) : closeNames();
+    });
+    input.addEventListener("compositionend", () => input.value.trim() ? openNames(input, input.value) : closeNames());
+    input.addEventListener("blur", closeNames);
+    input.addEventListener("keydown", e => {
+      if (e.isComposing) return;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        if (nameInput !== input) openNames(input);
+        const last = nameList.children.length - 1;
+        highlightName(e.key === "ArrowDown" ? Math.min(last, activeName + 1) : activeName < 0 ? last : Math.max(0, activeName - 1));
+      } else if (nameInput === input && e.key === "Escape") {
+        e.preventDefault();
+        closeNames();
+      } else if (nameInput === input && e.key === "Enter" && (activeName >= 0 || nameList.children.length === 1)) {
+        e.preventDefault();
+        chooseName(nameList.children[Math.max(0, activeName)]);
+      }
+    });
+  }
+}
+nameList.addEventListener("mousedown", e => e.preventDefault());
+nameList.addEventListener("click", e => chooseName(e.target.closest('[role="option"]')));
+$("inferModal").addEventListener("scroll", closeNames);
+$("inferModal").addEventListener("close", closeNames);
+window.addEventListener("resize", closeNames);
+setupNames($("inferNewPaint"));
+
+function showFollowup(enabled) {
+  resetInference();
+  $("inferNext").hidden = !enabled;
+  $("inferPaintedNow").checked = false;
+  $("inferPaintName").value = $("inferPaintOffer").value = "";
+  $("inferAdvance").hidden = true;
+  if (enabled) {
+    $("inferPaintChoice").hidden = !inferCanPaint || !!$("inferRows").querySelector('[data-index=""] [name="effect_name"]')?.value.trim();
+    const list = $("inferNextRows");
+    list.replaceChildren();
+    for (const [i, row] of [...$("inferRows").children].entries()) {
+      const name = row.querySelector('[name="effect_name"]');
+      if (!name?.value.trim()) continue;
+      const label = document.createElement("label");
+      label.innerHTML = `槽 ${i+1} · ${esc(name.value.trim())}<input data-names placeholder="下一轮候选">`;
+      list.append(label);
+    }
+    setupNames(list);
+    toggleNextPaint();
+    list.querySelector("input")?.focus();
+    $("inferNext").scrollIntoView({block:"nearest"});
+  }
+  $("inferRun").textContent = enabled ? "核对下一轮" : "开始反推";
+}
+
+function toggleNextPaint() {
+  const painted = $("inferPaintedNow").checked;
+  $("inferNewPaint").hidden = !painted;
+  $("inferPaintName").required = painted;
+  if (painted) $("inferPaintName").focus();
+}
+
+function resetInference() {
+  inferRequest++;
+  $("inferFields").disabled = false;
+  $("inferRun").textContent = $("inferNext").hidden ? "开始反推" : "核对下一轮";
+  $("inferAdvance").hidden = true;
+  $("inferResults").replaceChildren();
+  $("inferStatus").replaceChildren();
+  $("inferForm").querySelectorAll("[aria-invalid]").forEach(el => {
+    el.removeAttribute("aria-invalid");
+    el.removeAttribute("aria-describedby");
+  });
+}
+
+function inferRow(slot) {
+  const el = document.createElement("div");
+  el.className = "infer-line";
+  el.dataset.index = slot?.slot ?? "";
+  el.innerHTML = '<span class="slot-num"></span>';
+  if (slot && !slot.rerollable) {
+    el.insertAdjacentHTML("beforeend", `<div class="infer-fixed"><span class="badge ${slot.grace ? "badge-purple" : "badge-blue"}">${slot.grace ? "恩宠" : "固定"}</span> ${esc(slot.name)}</div>`);
+  } else {
+    for (const [key, label] of [["effect_name", "当前词条"], ["cand_name", "本轮候选"]]) {
+      el.insertAdjacentHTML("beforeend", `<label><span class="infer-label">${label}</span>
+        <input name="${key}" data-label="${label}" data-names
+          placeholder="${key === 'effect_name' ? '当前词条' : '选填候选'}"></label>`);
+    }
+    setupNames(el);
+  }
+  return el;
+}
+
+function numberInferRows() {
+  [...$("inferRows").children].forEach((row, i) => {
+    row.firstElementChild.textContent = i + 1;
+    row.querySelectorAll("input").forEach(el => el.setAttribute("aria-label", `槽位 ${i+1} ${el.dataset.label}`));
+  });
+  const first = $("inferRows").querySelector('[name="cand_name"]');
+  if (first) {
+    first.placeholder = "必填本轮候选";
+    first.required = true;
+  }
+}
+
+function openInference() {
+  if (!inferBase) return;
+  if (inferDraft !== inferBase) {
+    inferDraft = inferBase;
+    showFollowup(false);
+    $("inferForm").reset();
+    $("inferMeta").textContent = `${inferBase.item_name} · 种子 ${inferBase.displayed_seed} · R${inferBase.rarity} Lv.${inferBase.level}`;
+    const slots = [...inferBase.slots];
+    const grace = slots.findIndex(s => s.grace);
+    const at = grace < 0 ? slots.length : grace;
+    if (inferCanPaint) slots.splice(at, 0, null);
+    $("inferPaintHint").textContent = inferCanPaint
+      ? `未添画时，最下面一行可填写的词条（槽 ${at+1}）左右都留空。已添画则照常填写。` : "";
+    $("inferRows").replaceChildren(...slots.map(inferRow));
+    numberInferRows();
+  }
+  $("inferModal").showModal();
+  $("inferRows").querySelector('[name="effect_name"]')?.focus();
+}
+
+function inferError(message, field) {
+  $("inferStatus").innerHTML = `<div class="notice err">${esc(message)}</div>`;
+  if (field) {
+    field.setAttribute("aria-invalid", "true");
+    field.setAttribute("aria-describedby", "inferStatus");
+    field.focus();
+  }
+}
+
+$("inferForm").addEventListener("input", event => {
+  if (event.target.name === "effect_name" && !$("inferNext").hidden) showFollowup(false);
+  else resetInference();
+});
+$("inferModal").addEventListener("close", () => {
+  if ($("inferFields").disabled) resetInference();
+});
+$("inferForm").addEventListener("submit", async event => {
+  event.preventDefault();
+  if ($("inferFields").disabled) return;
+  resetInference();
+  const rows = [];
+  for (const [i, row] of [...$("inferRows").children].entries()) {
+    if (row.dataset.index === "" && ![...row.querySelectorAll("input")].some(el => el.value.trim())) continue;
+    const item = {base_index: row.dataset.index === "" ? null : Number(row.dataset.index),
+                  fixed: !row.querySelector("input"), retry_same: $("inferSame").checked};
+    for (const el of row.querySelectorAll("input")) {
+      const v = el.value.trim();
+      if (!v && (el.required || el.name === "effect_name")) return inferError(`请填写槽位 ${i+1} 的${el.dataset.label}。`, el);
+      item[el.name] = v;
+    }
+    rows.push(item);
+  }
+  closeNames();
+  const request = inferRequest;
+  let followup = null;
+  if (!$("inferNext").hidden) {
+    const inputs = [...$("inferNextRows").querySelectorAll("input")];
+    const names = inputs.map(el => el.value.trim());
+    const painted = $("inferPaintedNow").checked;
+    const painting = painted ? $("inferPaintName").value.trim() : "";
+    if (painted && !painting) return inferError("请填新添画的词条名称。", $("inferPaintName"));
+    if (painted) names.push($("inferPaintOffer").value.trim());
+    if (!names.some(Boolean)) return inferError("请至少填一个下一轮候选，建议填满。", inputs[0]);
+    followup = {names, painting};
+  }
+  $("inferFields").disabled = true;
+  $("inferRun").textContent = "反推中…";
+  $("inferStatus").textContent = "正在核对本轮候选…";
+  try {
+    const r = await api("/api/infer_counter", "POST", {
+      base_state: inferBase, rows, followup, max_counter: $("inferMax").value.trim()
+    });
+    if (request !== inferRequest) return;
+    const n = r.matches.length;
+    const uncertain = n > 1 || r.matches.some(m => m.ambiguous);
+    $("inferAdvance").hidden = !!followup || !uncertain;
+    const info = n ? `找到 ${n} 个可能的洗练次数。${followup ? "载入的是推进一次后的状态。" : uncertain ? "可以先补全候选，或选择下方的下一轮筛选。" : "载入会重建时间线。"}`
+      : followup ? "两轮无法对应。请核对是否只推进一次、选择了不替换，以及是否触发添画。无需再次推进。"
+      : "没有匹配。请核对种子、类型、添画和候选，尝试勾选同名重算或增大次数上限。";
+    $("inferStatus").innerHTML = `<div class="notice ${n && !uncertain ? 'ok' : 'warn'}">${info} · ${r.elapsed_ms} ms</div>`;
+    for (const m of r.matches) {
+      const el = document.createElement("div");
+      el.className = "row-actions infer-result";
+      el.innerHTML = `<b>洗练次数 ${followup ? m.original_counter + " → " : ""}${m.counter}</b>${m.ambiguous ? '<span>有多种词条组合，载入其中一组后预测可能有偏差</span>' : ''}<button type="button" class="small" aria-label="载入洗练次数 ${m.counter}">载入</button>`;
+      el.querySelector("button").onclick = () => loadInference(m, n);
+      $("inferResults").append(el);
+    }
+    ($("inferResults").firstElementChild || $("inferStatus")).scrollIntoView({block:"nearest"});
+  } catch (error) {
+    if (request !== inferRequest) return;
+    $("inferFields").disabled = false;
+    const msg = error.message;
+    const slot = msg.match(/^槽位 (\d+)/);
+    const key = msg.includes("候选") ? "cand_name" : "effect_name";
+    const field = slot ? $("inferRows").children[Number(slot[1])-1]?.querySelector(`[name="${key}"]`)
+      : msg.includes("最大洗练次数") ? $("inferMax") : null;
+    inferError(msg, field);
+  } finally {
+    if (request === inferRequest) {
+      $("inferFields").disabled = false;
+      $("inferRun").textContent = followup ? "核对下一轮" : "开始反推";
+    }
+  }
+});
+
+async function loadInference(match, count) {
+  const request = ++inferRequest;
+  $("inferFields").disabled = true;
+  $("inferResults").querySelectorAll("button").forEach(b => b.disabled = true);
+  try {
+    const data = await api("/api/recalc", "POST", {state: match.state});
+    if (request !== inferRequest || !$("inferModal").open) return;
+    HISTORY = [{label: "反推", ...data}];
+    HIST_IDX = 0;
+    inferNote = [
+      count > 1 ? "洗练次数有多个匹配" : "",
+      match.ambiguous ? "有多种词条组合，后续预测可能有偏差" : "",
+      "剩余战斗次数未知",
+      data.prediction.painting.eligible ? "添画保底未知，按 0 起算" : ""
+    ].filter(Boolean).join(" · ");
+    renderSim();
+    $("inferModal").close();
+  } catch (error) {
+    if (request === inferRequest) inferError("载入失败，请重试。" + error.message);
+  } finally {
+    if (request === inferRequest) {
+      $("inferFields").disabled = false;
+      $("inferResults").querySelectorAll("button").forEach(b => b.disabled = false);
+    }
+  }
 }
 
 async function initScroll() {
@@ -671,71 +1298,57 @@ async function initScroll() {
       stage_mode: $("cfgStage").value,
     };
     const data = await api("/api/init", "POST", payload);
+    inferBase = data.state;
+    inferCanPaint = data.prediction.painting.eligible;
+    inferNote = "";
     HISTORY = [{ label: "初始", state: data.state, prediction: data.prediction }];
     HIST_IDX = 0;
     renderSim();
   } catch (e) {
-    showMsg("生成绘卷失败: " + e.message, "err");
-  }
-}
-
-async function initFromHex() {
-  showMsg("");
-  try {
-    const hex = $("cfgRecordHex").value.trim();
-    if (!hex) return showMsg("请先粘贴 464 位 Record Hex", "warn");
-    const data = await api("/api/init", "POST", { record_hex: hex });
-    HISTORY = [{ label: "存档导入", state: data.state, prediction: data.prediction }];
-    HIST_IDX = 0;
-    switchTab("sim");
-    renderSim();
-    showMsg("已从存档 Record Hex 成功载入！", "ok");
-  } catch (e) {
-    showMsg("导入失败: " + e.message, "err");
+    showMsg("载入失败: " + e.message, "err");
   }
 }
 
 let SAVE_SCROLLS = [];
 
 async function scanLocalSaves() {
-  $("saveStatus").innerHTML = `<div class="notice info">正在扫描本机仁王3存档目录...</div>`;
+  $("saveStatus").innerHTML = `<div class="notice info">扫描中...</div>`;
   try {
     const res = await api("/api/saves");
     if (!res.saves || !res.saves.length) {
       $("saveSelectRow").classList.add("hidden");
-      $("saveStatus").innerHTML = `<div class="notice warn">未在默认目录 <code>${esc(res.save_root)}</code> 发现角色存档，可点击右上角「选择 SAVEDATA.BIN」手动导入。</div>`;
+      $("saveStatus").innerHTML = `<div class="notice warn">未发现存档（<code>${esc(res.save_root)}</code>）</div>`;
       return;
     }
     $("saveSlotSelect").innerHTML = res.saves.map((s) =>
-      `<option value="${esc(s.path)}">${esc(s.slot_name)} · 账号 ${esc(s.account_id)} · 修改于 ${esc(s.mtime_text)}</option>`
+      `<option value="${esc(s.path)}">${esc(s.slot_name)} · ${esc(s.account_id)} · ${esc(s.mtime_text)}</option>`
     ).join("");
     $("saveSelectRow").classList.remove("hidden");
-    // Auto-select most recently modified save
     let latestIdx = 0;
     res.saves.forEach((s, i) => { if (s.mtime > res.saves[latestIdx].mtime) latestIdx = i; });
     $("saveSlotSelect").selectedIndex = latestIdx;
     await loadScrollsFromSelectedSave();
   } catch (e) {
-    $("saveStatus").innerHTML = `<div class="notice err">扫描存档失败: ${esc(e.message)}</div>`;
+    $("saveStatus").innerHTML = `<div class="notice err">${esc(e.message)}</div>`;
   }
 }
 
 async function loadScrollsFromSelectedSave() {
   const path = $("saveSlotSelect").value;
   if (!path) return;
-  $("saveStatus").innerHTML = `<div class="notice info">正在只读解密并读取绘卷列表...</div>`;
+  $("saveStatus").innerHTML = `<div class="notice info">读取中...</div>`;
   try {
     const res = await api("/api/saves/scrolls", "POST", { path });
     onSaveScrollsLoaded(res);
   } catch (e) {
-    $("saveStatus").innerHTML = `<div class="notice err">读取存档失败: ${esc(e.message)}</div>`;
+    $("saveStatus").innerHTML = `<div class="notice err">${esc(e.message)}</div>`;
   }
 }
 
 function loadSaveFromFile(input) {
   const file = input.files && input.files[0];
   if (!file) return;
-  $("saveStatus").innerHTML = `<div class="notice info">正在读取文件 ${esc(file.name)}...</div>`;
+  $("saveStatus").innerHTML = `<div class="notice info">读取中...</div>`;
   const reader = new FileReader();
   reader.onload = async () => {
     try {
@@ -743,7 +1356,7 @@ function loadSaveFromFile(input) {
       const res = await api("/api/saves/scrolls", "POST", { file_base64: b64 });
       onSaveScrollsLoaded(res);
     } catch (e) {
-      $("saveStatus").innerHTML = `<div class="notice err">读取文件失败: ${esc(e.message)}</div>`;
+      $("saveStatus").innerHTML = `<div class="notice err">${esc(e.message)}</div>`;
     } finally {
       input.value = "";
     }
@@ -753,7 +1366,7 @@ function loadSaveFromFile(input) {
 
 function onSaveScrollsLoaded(res) {
   SAVE_SCROLLS = res.scrolls || [];
-  $("saveStatus").innerHTML = `<div class="notice ok">读取成功（${esc(res.layout)} · ${esc(res.revision_hex)} · 耗时 ${res.elapsed_ms} ms）：共找到 <b>${res.scroll_count}</b> 张绘卷${res.skipped_count ? `（跳过 ${res.skipped_count} 条异常/未识别记录）` : ""}。</div>`;
+  $("saveStatus").innerHTML = `<div class="notice ok">${esc(res.layout)} · ${res.scroll_count} 张 · ${res.elapsed_ms} ms</div>`;
   $("saveFilterRow").classList.remove("hidden");
   $("saveScrollTableWrap").classList.remove("hidden");
   renderSaveScrollTable();
@@ -764,16 +1377,10 @@ function renderSaveScrollTable() {
   const list = SAVE_SCROLLS.filter((entry) => {
     if (!q) return true;
     const st = entry.state;
-    const hay = [
-      String(entry.inventory_slot + 1),
-      st.item_name,
-      st.seed_hex,
-      String(st.displayed_seed),
-      ...st.slots.map((s) => s.name),
-    ].join(" ").toLowerCase();
+    const hay = [String(entry.inventory_slot + 1), st.item_name, st.seed_hex, String(st.displayed_seed), ...st.slots.map((s) => s.name)].join(" ").toLowerCase();
     return hay.includes(q);
   });
-  $("saveScrollCount").textContent = `显示 ${list.length} / ${SAVE_SCROLLS.length} 张`;
+  $("saveScrollCount").textContent = `${list.length}/${SAVE_SCROLLS.length}`;
   $("saveScrollTableBody").innerHTML = list.map((entry) => {
     const st = entry.state;
     const origIdx = SAVE_SCROLLS.indexOf(entry);
@@ -784,13 +1391,12 @@ function renderSaveScrollTable() {
     return `
       <tr>
         <td class="mono">#${entry.inventory_slot + 1}</td>
-        <td><b>${esc(st.item_name)}</b><br><span class="badge badge-gold">R${st.rarity}</span> Lv.${st.level} ${flags.join(" ")}</td>
-        <td class="mono">${st.displayed_seed}<br><span style="color:var(--muted);font-size:11px">${st.seed_hex}</span></td>
-        <td class="mono">c=${st.counter} / p=${st.pity}<br>次=${st.attempts}</td>
-        <td style="max-width:360px">${effStr}</td>
+        <td><b>${esc(st.item_name)}</b> <span class="badge badge-gold">R${st.rarity}</span> Lv.${st.level} ${flags.join(" ")}</td>
+        <td class="mono">${st.displayed_seed}</td>
+        <td>${st.counter}次 / ${st.painting_done ? '已添画' : '未添画'} / 剩${st.attempts}次</td>
+        <td style="max-width:340px">${effStr}</td>
         <td style="white-space:nowrap">
-          <button class="small primary" onclick="loadSaveScrollIntoSim(${origIdx})">载入模拟</button>
-          <button class="small" onclick="copyScrollHex(${origIdx})">Hex</button>
+          <button class="small primary" onclick="loadSaveScrollIntoSim(${origIdx})">载入</button>
         </td>
       </tr>
     `;
@@ -808,25 +1414,14 @@ async function loadSaveScrollIntoSim(idx) {
     $("cfgLevel").value = String(data.state.level);
     $("cfgRev").value = String(data.state.revision);
     $("cfgDepthMode").value = data.state.calamity_extra ? "extra" : "normal";
-    HISTORY = [{ label: `存档#${entry.inventory_slot + 1}`, state: data.state, prediction: data.prediction }];
+    inferBase = null;
+    inferNote = "";
+    HISTORY = [{ label: `#${entry.inventory_slot + 1}`, state: data.state, prediction: data.prediction }];
     HIST_IDX = 0;
     switchTab("sim");
     renderSim();
-    showMsg(`已载入存档槽位 #${entry.inventory_slot + 1} 的「${data.state.item_name}」(Seed ${data.state.displayed_seed}, c=${data.state.counter}, p=${data.state.pity})。`, "ok");
   } catch (e) {
-    showMsg("载入绘卷失败: " + e.message, "err");
-  }
-}
-
-async function copyScrollHex(idx) {
-  const entry = SAVE_SCROLLS[idx];
-  if (!entry) return;
-  $("cfgRecordHex").value = entry.record_hex;
-  try {
-    await navigator.clipboard.writeText(entry.record_hex);
-    showMsg(`已复制存档槽位 #${entry.inventory_slot + 1} 的 Record Hex。`, "ok");
-  } catch (_) {
-    showMsg(`已将槽位 #${entry.inventory_slot + 1} 的 Record Hex 填入上方输入框。`, "info");
+    showMsg("载入失败: " + e.message, "err");
   }
 }
 
@@ -835,7 +1430,8 @@ async function doStep(choice) {
   if (!cur) return;
   try {
     const data = await api("/api/step", "POST", { state: cur.state, choice });
-    const label = choice === null ? "不替换" : `换槽${choice + 1}`;
+    if (currentEntry() !== cur) return;
+    const label = choice === null ? "跳过" : `槽${choice + 1}`;
     HISTORY = HISTORY.slice(0, HIST_IDX + 1);
     HISTORY.push({ label: `R${HISTORY.length}:${label}`, state: data.state, prediction: data.prediction });
     HIST_IDX = HISTORY.length - 1;
@@ -850,15 +1446,17 @@ async function applyManualMeta() {
   if (!cur) return;
   const st = JSON.parse(JSON.stringify(cur.state));
   st.counter = Math.max(0, Math.min(65535, parseInt($("manualCounter").value, 10) || 0));
-  st.pity = Math.max(0, Math.min(255, parseInt($("manualPity").value, 10) || 0));
+  const paintDone = $("manualPaintingDone").value === "1";
+  st.flags = paintDone ? ((st.flags | 0x20000000) >>> 0) : ((st.flags & ~0x20000000) >>> 0);
   try {
     const data = await api("/api/recalc", "POST", { state: st });
+    if (currentEntry() !== cur) return;
     HISTORY = HISTORY.slice(0, HIST_IDX + 1);
-    HISTORY.push({ label: `改c=${st.counter},p=${st.pity}`, state: data.state, prediction: data.prediction });
+    HISTORY.push({ label: "改状态", state: data.state, prediction: data.prediction });
     HIST_IDX = HISTORY.length - 1;
     renderSim();
   } catch (e) {
-    showMsg("应用状态失败: " + e.message, "err");
+    showMsg("应用失败: " + e.message, "err");
   }
 }
 
@@ -867,12 +1465,13 @@ async function runFinishingTouches() {
   if (!cur) return;
   try {
     const data = await api("/api/finishing_touches", "POST", { state: cur.state });
+    if (currentEntry() !== cur) return;
     HISTORY = HISTORY.slice(0, HIST_IDX + 1);
     const info = data.result;
-    HISTORY.push({ label: info.success ? "画龙点睛成功" : "画龙点睛失败", state: data.state, prediction: data.prediction });
+    HISTORY.push({ label: info.success ? "点睛成功" : "点睛失败", state: data.state, prediction: data.prediction });
     HIST_IDX = HISTORY.length - 1;
     renderSim();
-    showMsg(info.success ? `画龙点睛成功！升至 R${info.new_rarity}，获得恩宠「${info.grace_name}」。` : `画龙点睛失败（抽签 ${info.draw} ≥ ${info.threshold}），保底 +1 -> ${info.next_pity}。`, info.success ? "ok" : "warn");
+    showMsg(info.success ? `R${info.new_rarity} · ${info.grace_name}` : "画龙点睛未成功", info.success ? "ok" : "warn");
   } catch (e) {
     showMsg("画龙点睛失败: " + e.message, "err");
   }
@@ -889,107 +1488,136 @@ function renderSim() {
   const st = cur.state;
   const pred = cur.prediction;
 
+  if ($("inferModal").open) {
+    resetInference();
+    $("inferModal").close();
+  }
+  const supported = META.capabilities?.includes("infer_followup");
+  $("inferOpen").disabled = !inferBase || !supported;
+  $("inferOpen").title = !supported ? "请重启模拟器以更新后台" : !inferBase ? "存档已包含次数，按种子载入可反推" : "基于载入的种子和本轮候选推算";
+  $("inferNote").textContent = inferNote;
+  $("inferNote").classList.toggle("hidden", !inferNote);
+  $("planStart").innerHTML = HISTORY.map((entry, i) =>
+    `<option value="${i}">${esc(entry.label)} · 洗练 ${entry.state.counter} 次</option>`
+  ).join("");
+  $("planStart").value = String(HIST_IDX);
+  // Keep a plan only while its exact starting node is still on this timeline.
+  if (!LAST_PLAN || !HISTORY.includes(LAST_PLAN.start)) {
+    LAST_PLAN = null;
+    $("planResult").replaceChildren();
+  }
+  showPlanOrigin();
+  LAST_SCAN = null;
+  $("scanSummary").replaceChildren();
+  for (const id of ["scanFilterRow", "scanTableWrap", "theoPoolWrap"]) $(id).classList.add("hidden");
+
   $("manualCounter").value = st.counter;
-  $("manualPity").value = st.pity;
+  $("manualPaintingDone").value = st.painting_done ? "1" : "0";
 
   $("timeline").innerHTML = HISTORY.map((h, i) =>
     `<span class="crumb ${i === HIST_IDX ? 'active' : ''}" onclick="jumpHistory(${i})">${esc(h.label)}</span>`
   ).join('<span style="color:var(--muted)">›</span>');
 
-  $("scrollMeta").innerHTML = `
-    <span>绘卷: <b>${esc(st.item_name)}</b></span>
-    <span>Seed: <b class="mono">${st.displayed_seed} (${st.seed_hex})</b></span>
-    <span>稀有度: <b>R${st.rarity}</b></span>
-    <span>Lv.<b>${st.level}</b></span>
-    <span>Rev.<b>${st.revision}</b></span>
-    <span>Mode: <b>${st.mode}</b></span>
-    <span>权重列: <b>${st.weight_col_nonreveal}/${st.weight_col_reveal}</b></span>
-    <span>Counter: <b>${st.counter}</b></span>
-    <span>添画Pity: <b>${st.pity}</b></span>
-    <span>尝试次数: <b>${st.attempts}</b></span>
-  `;
+  const pt = pred.painting;
+  if (st.painting_done) {
+    $("paintingStatusBadge").innerHTML = `<span class="badge badge-gray">添画已完成</span>`;
+  } else if (!pt.eligible) {
+    $("paintingStatusBadge").innerHTML = `<span class="badge badge-gray">不可添画</span>`;
+  } else if (pt.success) {
+    $("paintingStatusBadge").innerHTML = `<span class="badge badge-green">本轮触发添画</span>`;
+  } else {
+    $("paintingStatusBadge").innerHTML = `<span class="badge badge-gold">本轮不触发添画</span>`;
+  }
 
-  $("slotList").innerHTML = st.slots.map((s) => {
-    const cls = s.star ? "star" : (s.grace ? "grace" : "");
-    const badges = [];
-    if (s.locked) badges.push('<span class="badge badge-blue">固定</span>');
-    if (s.special) badges.push('<span class="badge badge-gold">指引</span>');
-    if (s.grace) badges.push('<span class="badge badge-purple">恩宠</span>');
-    if (s.star) badges.push('<span class="badge badge-gold">★ 星号</span>');
-    if (s.placeholder) badges.push('<span class="badge badge-gray">占位/杰作</span>');
-    return `
-      <div class="slot-row ${cls}">
-        <div class="slot-num">${s.slot + 1}</div>
-        <div>
-          <div class="slot-name">${esc(s.name)} ${badges.join(" ")}</div>
-          <div class="slot-meta mono">${s.effect_hex} · 组 ${s.group_key} · 分类 ${s.category}</div>
-        </div>
-        <div class="slot-val">数值 <b>${s.value}</b></div>
-        <div class="slot-val">${s.grace || s.placeholder ? '—' : `分位 <b>${s.roll}%</b>`}</div>
-      </div>
-    `;
-  }).join("");
+  $("scrollMeta").innerHTML = `
+    <span><b>${esc(st.item_name)}</b></span>
+    <span>绘卷种子 <b class="mono">${st.displayed_seed}</b></span>
+    <span><b>R${st.rarity}</b> Lv.${st.level}</span>
+    <span>洗练次数 <b>${pred.counter}→${pred.next_counter}</b></span>
+    <span>添画 <b>${st.painting_done ? '已完成' : '未完成'}</b></span>
+    <span>剩余战斗次数 <b>${inferNote ? "未知" : st.attempts}</b></span>
+  `;
 
   if (pred.finishing_touches && pred.finishing_touches.eligible) {
     const ft = pred.finishing_touches;
     $("ftBox").innerHTML = `
-      <div class="notice ${ft.success ? 'ok' : 'warn'}" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
-        <span><b>画龙点睛预览：</b>抽签 <code>${ft.draw}</code> / 门槛 <code>${ft.threshold}</code>（保底 ${ft.pity}）→ <b>${ft.success ? '成功' : '失败'}</b></span>
-        <button class="small" onclick="runFinishingTouches()">模拟执行画龙点睛</button>
+      <div class="notice ${ft.success ? 'ok' : 'warn'}" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px">
+        <span><b>画龙点睛</b>：本轮${ft.success ? '将成功' : '不会成功'}</span>
+        <button class="small" onclick="runFinishingTouches()">执行画龙点睛</button>
       </div>
     `;
   } else {
     $("ftBox").innerHTML = "";
   }
 
-  $("roundMeta").innerHTML = `
-    <span>当前 Counter: <b>${pred.counter} → ${pred.next_counter}</b></span>
-    <span>当前尝试次数: <b>${pred.attempts}</b></span>
-  `;
+  // Row-by-row aligned comparison (left: current slot, right: replacement for that exact slot)
+  $("compareList").innerHTML = st.slots.map((s) => {
+    const cls = s.star ? "star" : (s.grace ? "grace" : "");
+    const badges = [];
+    if (s.locked) badges.push('<span class="badge badge-blue">固定</span>');
+    if (s.special) badges.push('<span class="badge badge-gold">指引</span>');
+    if (s.grace) badges.push('<span class="badge badge-purple">恩宠</span>');
+    if (s.star) badges.push('<span class="badge badge-gold">★</span>');
+    if (s.placeholder) badges.push('<span class="badge badge-gray">杰作</span>');
 
-  const pt = pred.painting;
-  if (!pt.eligible) {
-    $("paintingBox").innerHTML = `<div class="notice info">添画状态：当前绘卷不满足添画条件（槽位已满或已添画完成）。</div>`;
-  } else if (pt.success) {
-    $("paintingBox").innerHTML = `<div class="notice ok"><b>本轮将触发添画！</b> 抽签 <code>${pt.draw}</code> &lt; 门槛 <code>${pt.threshold}</code>。不同选择下新增的词条见下方各分支。</div>`;
-  } else {
-    $("paintingBox").innerHTML = `<div class="notice warn">本轮不触发添画（抽签 <code>${pt.draw}</code> ≥ 门槛 <code>${pt.threshold}</code>），完成后 Pity → <b>${pt.next_pity}</b>。</div>`;
-  }
-
-  $("choiceList").innerHTML = pred.branches.map((b) => {
-    const offered = b.choice === null ? null : pred.rerolls.find((r) => r.slot === b.choice);
-    const isStar = offered && offered.star;
-    const paintText = b.painting_effect
-      ? `<div class="slot-meta" style="color:var(--green);margin-top:2px">↳ 添画新增: ${b.painting_effect.star ? '★ ' : ''}${esc(b.painting_effect.name)} (数值 ${b.painting_effect.value}, 分位 ${b.painting_effect.roll}%)</div>`
-      : "";
-    if (b.choice === null) {
-      return `
-        <div class="choice-card">
-          <div>
-            <div class="slot-name">不替换词条（跳过本轮，Counter 仍 +1）</div>
-            ${paintText}
-          </div>
-          <button onclick="doStep(null)">选择并推进</button>
-        </div>
-      `;
-    }
-    return `
-      <div class="choice-card ${isStar ? 'star' : ''}">
+    const leftHtml = `
+      <div class="slot-row ${cls}">
+        <div class="slot-num">${s.slot + 1}</div>
         <div>
-          <div class="slot-name">
-            <span class="badge badge-blue">槽位 ${b.choice + 1}</span>
-            ${isStar ? '<span class="badge badge-gold">★ 星号</span>' : ''}
-            ${esc(offered.name)}
-          </div>
-          <div class="slot-meta mono">${offered.effect_hex} · 数值 ${offered.value} · 分位 ${offered.roll}%</div>
-          ${paintText}
+          <div class="slot-name">${effectName(s)} ${badges.join(" ")}</div>
         </div>
-        <button class="small ${isStar ? 'primary' : ''}" onclick="doStep(${b.choice})">替换并推进</button>
+        <div class="slot-val">${s.grace || s.placeholder ? '—' : `<b>${s.value}</b> / ${s.roll}%`}</div>
       </div>
     `;
+
+    const branch = pred.branches.find((b) => b.choice === s.slot);
+    const offered = pred.rerolls.find((r) => r.slot === s.slot);
+    let rightHtml;
+    if (offered && branch) {
+      const isStar = offered.star;
+      const paintTag = branch.painting_effect
+        ? `<div class="slot-meta" style="color:var(--green)">+添画: ${branch.painting_effect.star ? '★ ' : ''}${effectName(branch.painting_effect)} (${branch.painting_effect.roll}%)</div>`
+        : "";
+      rightHtml = `
+        <div class="cand-cell ${isStar ? 'star' : ''}">
+          <div>
+            <div class="slot-name">${isStar ? '<span class="badge badge-gold">★</span>' : ''}${effectName(offered)}</div>
+            <div class="slot-meta"><b>${offered.value}</b> / ${offered.roll}%</div>
+            ${paintTag}
+          </div>
+          <button class="small ${isStar ? 'primary' : ''}" onclick="doStep(${s.slot})">替换</button>
+        </div>
+      `;
+    } else {
+      const reason = s.locked ? "固定不可洗" : (s.grace ? "恩宠不可洗" : (s.placeholder ? "占位不可洗" : "无候选"));
+      rightHtml = `<div class="cand-cell empty">${reason}</div>`;
+    }
+
+    return `<div class="compare-row">${leftHtml}${rightHtml}</div>`;
   }).join("");
 
+  // "不替换词条" placed at the very bottom
+  const skipBranch = pred.branches.find((b) => b.choice === null);
+  if (skipBranch) {
+    const skipPaint = skipBranch.painting_effect
+      ? `<span class="badge badge-green">+添画: ${skipBranch.painting_effect.star ? '★ ' : ''}${effectName(skipBranch.painting_effect)} (${skipBranch.painting_effect.roll}%)</span>`
+      : "";
+    $("skipActionRow").innerHTML = `
+      <div class="skip-row">
+        <div class="row-actions">
+          <span class="slot-name">不替换词条</span>
+          <span class="slot-meta">洗练次数 ${pred.counter}→${pred.next_counter}</span>
+          ${skipPaint}
+        </div>
+        <button class="small" onclick="doStep(null)">跳过本轮</button>
+      </div>
+    `;
+  } else {
+    $("skipActionRow").innerHTML = "";
+  }
+
   updatePlanLockControls(st);
+  refreshTargetUI();
 }
 
 function updatePlanLockControls(st) {
@@ -998,17 +1626,13 @@ function updatePlanLockControls(st) {
   const graceSlot = st.slots.find((s) => s.grace || s.grace_effect);
 
   if (scrollKey !== LAST_LOCK_SCROLL_KEY) {
-    // Only reset smart defaults when switching to a different scroll identity
     const baseKey = `${st.item_id}|${st.seed}`;
     const prevBase = LAST_LOCK_SCROLL_KEY ? LAST_LOCK_SCROLL_KEY.split("|").slice(0, 2).join("|") : null;
     if (baseKey !== prevBase) {
       LOCKED_SLOTS = new Set();
-      if (slot2 && slot2.special) {
-        LOCKED_SLOTS.add(1);
-      }
+      if (slot2 && slot2.special) LOCKED_SLOTS.add(1);
       $("planLockGrace").checked = true;
     } else {
-      // Remove any out-of-range or invalid indices
       LOCKED_SLOTS = new Set([...LOCKED_SLOTS].filter((i) => {
         const s = st.slots[i];
         return s && !s.locked && !s.grace && !s.grace_effect && !s.placeholder;
@@ -1020,23 +1644,21 @@ function updatePlanLockControls(st) {
   $("planLockSlot2").checked = Boolean(slot2 && !slot2.locked && !slot2.grace && !slot2.grace_effect && !slot2.placeholder && LOCKED_SLOTS.has(1));
   $("planLockSlot2").disabled = !slot2 || slot2.locked || slot2.grace || slot2.grace_effect || slot2.placeholder;
   $("planLockSlot2Label").innerHTML = slot2
-    ? `锁定槽位 2（当前：<b>${esc(slot2.name)}</b> ${slot2.special ? '<span class="badge badge-gold">指引</span>' : ''}）`
-    : "锁定槽位 2（当前无槽位 2）";
+    ? `锁槽2: <b>${esc(slot2.name)}</b> ${slot2.special ? '<span class="badge badge-gold">指引</span>' : ''}`
+    : "锁槽2: 无";
 
   $("planLockGraceLabel").innerHTML = graceSlot
-    ? `锁定恩宠槽（当前槽位 ${graceSlot.slot + 1}：<b>${esc(graceSlot.name)}</b>；添画后自动随恩宠顺延）`
-    : "锁定恩宠槽（当前无恩宠槽）";
+    ? `锁恩宠: 槽${graceSlot.slot + 1} <b>${esc(graceSlot.name)}</b>`
+    : "锁恩宠: 无";
 
   renderPlanLockChips();
 }
 
 function syncSlot2Checkbox() {
-  if ($("planLockSlot2").checked) {
-    LOCKED_SLOTS.add(1);
-  } else {
-    LOCKED_SLOTS.delete(1);
-  }
+  if ($("planLockSlot2").checked) LOCKED_SLOTS.add(1);
+  else LOCKED_SLOTS.delete(1);
   renderPlanLockChips();
+  refreshTargetUI();
 }
 
 function toggleUserLockSlot(idx) {
@@ -1049,15 +1671,11 @@ function toggleUserLockSlot(idx) {
     renderPlanLockChips();
     return;
   }
-  if (LOCKED_SLOTS.has(idx)) {
-    LOCKED_SLOTS.delete(idx);
-  } else {
-    LOCKED_SLOTS.add(idx);
-  }
-  if (idx === 1) {
-    $("planLockSlot2").checked = LOCKED_SLOTS.has(1);
-  }
+  if (LOCKED_SLOTS.has(idx)) LOCKED_SLOTS.delete(idx);
+  else LOCKED_SLOTS.add(idx);
+  if (idx === 1) $("planLockSlot2").checked = LOCKED_SLOTS.has(1);
   renderPlanLockChips();
+  refreshTargetUI();
 }
 
 function renderPlanLockChips() {
@@ -1067,45 +1685,77 @@ function renderPlanLockChips() {
   $("planLockChips").innerHTML = cur.state.slots.map((s) => {
     const isGrace = s.grace || s.grace_effect;
     if (s.locked) {
-      return `<span class="chip selected" style="opacity:0.75;cursor:default">🔒 槽${s.slot + 1} ${esc(s.name)}（固定）</span>`;
+      return `<span class="chip selected" style="opacity:0.75;cursor:default">🔒 槽${s.slot + 1} ${esc(s.name)}</span>`;
     }
     if (s.placeholder) {
-      return `<span class="chip" style="opacity:0.5;cursor:default">槽${s.slot + 1} ${esc(s.name)}（占位）</span>`;
+      return `<span class="chip" style="opacity:0.5;cursor:default">槽${s.slot + 1} ${esc(s.name)}</span>`;
     }
     if (isGrace) {
-      return `<button class="chip ${lockGrace ? 'selected' : ''}" onclick="toggleUserLockSlot(${s.slot})">${lockGrace ? '🔒 ' : ''}槽${s.slot + 1} ${esc(s.name)}（恩宠）</button>`;
+      return `<button class="chip ${lockGrace ? 'selected' : ''}" onclick="toggleUserLockSlot(${s.slot})">${lockGrace ? '🔒 ' : ''}槽${s.slot + 1} ${esc(s.name)}</button>`;
     }
     const locked = LOCKED_SLOTS.has(s.slot);
-    return `<button class="chip ${locked ? 'selected' : ''}" onclick="toggleUserLockSlot(${s.slot})">${locked ? '🔒 ' : ''}槽${s.slot + 1} ${esc(s.name)}${s.special ? '（指引）' : ''}</button>`;
+    return `<button class="chip ${locked ? 'selected' : ''}" onclick="toggleUserLockSlot(${s.slot})">${locked ? '🔒 ' : ''}槽${s.slot + 1} ${esc(s.name)}${s.special ? ' [指引]' : ''}</button>`;
   }).join("");
+}
+
+function syncMaximize() {
+  const enabled = $("planMaximize").checked;
+  const lock = $("planLockMatched");
+  if (enabled) {
+    lock.dataset.previous = String(lock.checked);
+    lock.checked = false;
+  } else {
+    lock.checked = lock.dataset.previous === "true";
+  }
+  lock.disabled = enabled;
+  $("maximizeHint").classList.toggle("hidden", !enabled);
+}
+
+function showPlanOrigin() {
+  const box = $("planOrigin");
+  box.replaceChildren();
+  box.className = "";
+  if (!LAST_PLAN) return;
+  const {start, targetNames} = LAST_PLAN;
+  const same = start === currentEntry();
+  box.className = "notice " + (same ? "info" : "warn");
+  box.textContent = `上次规划从「${start.label}」洗练 ${start.state.counter} 次开始 · ${targetNames.join("、")}`
+    + (same ? "" : "。载入演练会回到该起点，重新规划则使用上方所选状态。");
 }
 
 async function runPlan() {
   const cur = currentEntry();
   if (!cur) return;
+  LAST_PLAN = null;
+  showPlanOrigin();
+  const targetNames = SELECTED_TARGETS.map(t => t.name);
   if (!SELECTED_TARGETS.length) {
-    $("planResult").innerHTML = `<div class="notice warn">请先选择至少一个目标词条。</div>`;
+    $("planResult").innerHTML = `<div class="notice warn">请先选择目标词条</div>`;
     return;
   }
   const btn = $("btnPlan");
-  btn.disabled = true; btn.textContent = "正在搜索...";
-  $("planResult").innerHTML = `<div class="notice info">正在进行 Beam Search 规划，请稍候...</div>`;
+  btn.disabled = true; btn.textContent = "规划中...";
+  $("planResult").innerHTML = `<div class="notice info">搜索中...</div>`;
   try {
-    LAST_PLAN = await api("/api/plan", "POST", {
+    const plan = await api("/api/plan", "POST", {
       state: cur.state,
-      targets: SELECTED_TARGETS.map((t) => ({ name: t.name, label: t.name, effect_ids: t.effect_ids, min_roll: t.min_roll })),
+      targets: SELECTED_TARGETS.map((t) => ({ name: t.name, label: t.name, effect_ids: t.effect_ids })),
       max_rounds: parseInt($("planMaxRounds").value, 10) || 12,
       beam_width: parseInt($("planBeam").value, 10) || 350,
       lock_matched_slots: $("planLockMatched").checked,
+      maximize_values: $("planMaximize").checked,
       lock_slot2: $("planLockSlot2").checked,
       lock_slot_indices: [...LOCKED_SLOTS].sort((a, b) => a - b),
       lock_grace: $("planLockGrace").checked,
     });
+    if (currentEntry() !== cur) return;
+    LAST_PLAN = {...plan, start: cur, targetNames};
+    showPlanOrigin();
     renderPlanResult();
   } catch (e) {
-    $("planResult").innerHTML = `<div class="notice err">规划失败: ${esc(e.message)}</div>`;
+    if (currentEntry() === cur) $("planResult").innerHTML = `<div class="notice err">${esc(e.message)}</div>`;
   } finally {
-    btn.disabled = false; btn.textContent = "规划最短洗练顺序";
+    btn.disabled = false; btn.textContent = "规划顺序";
   }
 }
 
@@ -1122,71 +1772,85 @@ function renderPlanResult() {
 
   const prot = r.protection;
   const anyLockWanted = $("planLockSlot2").checked || LOCKED_SLOTS.size > 0 || $("planLockGrace").checked;
-  const protBadges = [];
   let staleHtml = "";
+  const protBadges = [];
   if (prot) {
     if (prot.locked_slot_indices && prot.locked_slot_indices.length) {
-      protBadges.push(`已锁槽位 ${prot.locked_slot_indices.map((i) => i + 1).join("/")}`);
+      protBadges.push(`锁槽${prot.locked_slot_indices.map((i) => i + 1).join("/")}`);
     }
-    protBadges.push(prot.lock_grace ? "已保护恩宠槽（随添画动态顺延）" : "未保护恩宠槽");
+    protBadges.push(prot.lock_grace ? "锁恩宠" : "不锁恩宠");
   } else if (anyLockWanted) {
-    staleHtml = `<div class="notice err"><b>警告：</b>后台未返回保护确认信息，你当前可能连接到了旧版模拟器后台进程！请关闭所有模拟器黑框窗口后重新双击 <code>启动模拟器.bat</code>。</div>`;
+    staleHtml = `<div class="notice err">后端未确认保护状态，请重启 启动模拟器.bat。</div>`;
   }
-  const protHtml = staleHtml + (protBadges.length ? `<div class="notice info">保护规则：${esc(protBadges.join(" · "))}</div>` : "");
+  const protTag = protBadges.length ? ` · ${protBadges.join(" / ")}` : "";
 
   if (!r.found) {
-    let extra = "";
-    if (r.best_partial) {
-      extra = `<div class="notice info">未找到完整解，最佳部分解在 <b>${r.best_partial.rounds}</b> 轮命中 <b>${r.best_partial.matched_count}/${SELECTED_TARGETS.length}</b> 个目标。可尝试增大最大轮数或 Beam 宽度。</div>`;
-    }
-    $("planResult").innerHTML = protHtml + valMsgs.join("") + `<div class="notice warn">未在 ${r.max_rounds || ''} 轮内找到完整方案（探索 ${r.states_explored} 状态，耗时 ${r.elapsed_ms} ms）。</div>` + extra;
+    let extra = r.best_partial ? ` · 最佳 ${r.best_partial.matched_count}/${SELECTED_TARGETS.length} (${r.best_partial.rounds} 轮)` : "";
+    $("planResult").innerHTML = staleHtml + valMsgs.join("") + `<div class="notice warn">未找到完整方案 (${r.max_rounds || ''} 轮内 · ${r.elapsed_ms} ms${protTag}${extra})</div>`;
     return;
   }
 
+  if (r.maximize_values && !r.numeric_targets) {
+    valMsgs.push('<div class="notice info">所选目标没有可提升的数值，已按最少轮数规划。</div>');
+  }
   const solsHtml = r.solutions.map((sol, si) => {
-    if (sol.rounds === 0) {
-      return `<div class="notice ok">当前绘卷已经满足全部目标词条！</div>`;
-    }
+    const lower = sol.downgraded || [];
+    const summary = (sol.target_slots || []).map(s => {
+      const value = r.maximize_values && s.max_value
+        ? ` ${s.value} / ${s.max_value}${s.value === s.max_value ? "（已满）" : ""}`
+        : s.star || !s.value ? "" : " " + s.value;
+      return `<span>槽${s.slot+1} ${effectName(s)}${value}</span>`;
+    }).join("");
+    const quality = (lower.length
+      ? `<div class="notice warn">本次搜索降档 ${lower.length} 条 · ${lower.map(esc).join("、")}</div>` : "")
+      + `<div class="plan-effects">${summary}</div>`;
+    if (sol.rounds === 0) return `<div class="notice ok">已满足全部目标，${r.maximize_values ? "本次搜索未找到数值更高的方案" : "无需洗练"}</div>${quality}`;
     const rows = sol.steps.map((st) => {
       const ce = st.chosen_effect;
-      const actText = ce ? `${esc(st.action_label)} → ${ce.star ? '★ ' : ''}${esc(ce.name)} (${ce.effect_hex}, 数值 ${ce.value}, 分位 ${ce.roll}%)` : "不替换词条";
-      const shiftNote = st.grace_shifted ? `<br><span style="color:var(--purple);font-size:11px">恩宠槽顺延：槽位 ${st.grace_shifted.from + 1} → ${st.grace_shifted.to + 1}</span>` : "";
-      const paint = st.painting_effect ? `添画: ${st.painting_effect.star ? '★ ' : ''}${esc(st.painting_effect.name)} (${st.painting_effect.roll}%)${shiftNote}` : "—";
-      return `<tr><td>第 ${st.round} 轮</td><td class="mono">${st.counter_before}→${st.counter_after}</td><td>${actText}</td><td>${paint}</td></tr>`;
+      const actText = ce ? `${esc(st.action_label)} → ${ce.star ? '★ ' : ''}${effectName(ce)} (${ce.roll}%)` : "不替换";
+      const shiftNote = st.grace_shifted ? ` <span style="color:var(--purple);font-size:11px">[恩宠 ${st.grace_shifted.from + 1}→${st.grace_shifted.to + 1}]</span>` : "";
+      const paint = st.painting_effect ? `${st.painting_effect.star ? '★ ' : ''}${effectName(st.painting_effect)} (${st.painting_effect.roll}%)${shiftNote}` : "—";
+      return `<tr><td>R${st.round}</td><td class="mono">${st.counter_before}→${st.counter_after}</td><td>${actText}</td><td>${paint}</td></tr>`;
     }).join("");
     return `
-      <div style="margin-top:10px;border:1px solid var(--border);border-radius:8px;padding:10px">
-        <div class="row-actions" style="justify-content:space-between;margin-bottom:8px">
-          <div><b>方案 ${si + 1}：${sol.rounds} 轮达成</b> <span class="badge badge-green">命中总分位 ${sol.roll_sum}%</span></div>
-          <button class="small primary" onclick="loadPlanIntoSim(${si})">载入模拟器逐步演练</button>
+      <div style="margin-top:8px;border:1px solid var(--border);border-radius:8px;padding:8px 10px">
+        <div class="row-actions" style="justify-content:space-between;margin-bottom:6px">
+          <div><b>方案 ${si + 1}: ${sol.rounds} 轮</b> <span class="badge badge-green">${r.maximize_values ? "追求极限 · 数值 / 上限" : `总分位 ${sol.roll_sum}%`}</span></div>
+          <button class="small primary" onclick="loadPlanIntoSim(${si})">载入演练</button>
         </div>
-        <div class="table-wrap"><table><thead><tr><th>轮次</th><th>Counter</th><th>操作</th><th>添画</th></tr></thead><tbody>${rows}</tbody></table></div>
+        ${quality}
+        <div class="table-wrap"><table><thead><tr><th>轮</th><th>洗练次数</th><th>操作</th><th>添画</th></tr></thead><tbody>${rows}</tbody></table></div>
       </div>
     `;
   }).join("");
 
-  $("planResult").innerHTML = protHtml + valMsgs.join("") + `<div class="notice ok">规划成功！找到 ${r.solutions.length} 条最短路径（探索 ${r.states_explored} 状态，耗时 ${r.elapsed_ms} ms）。</div>` + solsHtml;
+  $("planResult").innerHTML = staleHtml + valMsgs.join("") + `<div class="notice ok">${r.solutions.length} 条方案 · ${r.elapsed_ms} ms${protTag}</div>` + solsHtml;
 }
 
 async function loadPlanIntoSim(solIdx) {
   const cur = currentEntry();
   if (!cur || !LAST_PLAN || !LAST_PLAN.solutions[solIdx]) return;
-  const sol = LAST_PLAN.solutions[solIdx];
-  // Replay sequentially from current state to populate exact predictions at each step
-  let state = cur.state;
-  const startInit = await api("/api/recalc", "POST", { state });
-  const newHist = [{ label: "起点", state: startInit.state, prediction: startInit.prediction }];
-  for (const step of sol.steps) {
-    const res = await api("/api/step", "POST", { state, choice: step.choice });
-    state = res.state;
-    const lbl = step.choice === null ? "不替换" : `换槽${step.choice + 1}`;
-    newHist.push({ label: `R${step.round}:${lbl}`, state: res.state, prediction: res.prediction });
+  const plan = LAST_PLAN;
+  const startIndex = HISTORY.indexOf(plan.start);
+  if (startIndex < 0) return;
+  const newHist = HISTORY.slice(0, startIndex + 1);
+  let state = plan.start.state;
+  try {
+    for (const step of plan.solutions[solIdx].steps) {
+      const res = await api("/api/step", "POST", { state, choice: step.choice });
+      if (currentEntry() !== cur || LAST_PLAN !== plan) return;
+      state = res.state;
+      const lbl = step.choice === null ? "跳过" : `槽${step.choice + 1}`;
+      newHist.push({ label: `R${newHist.length}:${lbl}`, state, prediction: res.prediction });
+    }
+  } catch (error) {
+    if (LAST_PLAN === plan) $("planOrigin").textContent = "演练载入失败，请重试。" + error.message;
+    return;
   }
   HISTORY = newHist;
   HIST_IDX = newHist.length - 1;
   switchTab("sim");
   renderSim();
-  showMsg(`已载入方案 ${solIdx + 1}（共 ${sol.rounds} 轮），点击上方时间线可回看每一步。`, "ok");
 }
 
 async function runScan() {
@@ -1194,9 +1858,9 @@ async function runScan() {
   if (!cur) return;
   const btn = $("btnScan");
   btn.disabled = true; btn.textContent = "扫描中...";
-  $("scanSummary").innerHTML = `<div class="notice info">正在 BFS 扫描可达词条池...</div>`;
+  $("scanSummary").innerHTML = `<div class="notice info">扫描中...</div>`;
   try {
-    LAST_SCAN = await api("/api/scan", "POST", {
+    const scan = await api("/api/scan", "POST", {
       state: cur.state,
       max_depth: parseInt($("scanDepth").value, 10) || 3,
       max_states_per_depth: 600,
@@ -1204,31 +1868,21 @@ async function runScan() {
       lock_slot_indices: [...LOCKED_SLOTS].sort((a, b) => a - b),
       lock_grace: $("planLockGrace").checked,
     });
-    const scanProt = LAST_SCAN.protection;
-    const scanProtParts = [];
-    if (scanProt) {
-      if (scanProt.locked_slot_indices && scanProt.locked_slot_indices.length) {
-        scanProtParts.push(`已锁槽位 ${scanProt.locked_slot_indices.map((i) => i + 1).join("/")}`);
-      }
-      scanProtParts.push(scanProt.lock_grace ? "已保护恩宠槽" : "未保护恩宠槽");
-    }
-    const scanProtText = scanProtParts.length ? ` · 保护：${esc(scanProtParts.join(" / "))}` : "";
-    $("scanSummary").innerHTML = `
-      <div class="notice ${LAST_SCAN.truncated ? 'warn' : 'ok'}">
-        前 <b>${LAST_SCAN.max_depth}</b> 轮探索 <b>${LAST_SCAN.states_explored}</b> 个状态（耗时 ${LAST_SCAN.elapsed_ms} ms）${LAST_SCAN.truncated ? '，部分层已达状态上限截断' : ''}${scanProtText}：
-        理论合法词条池 <b>${LAST_SCAN.theoretical_pool_count}</b> 个，可达 <b>${LAST_SCAN.reachable_count}</b> 个（其中星号词条 <b>${LAST_SCAN.reachable_star_count}</b> 个）。
-      </div>
-    `;
+    if (currentEntry() !== cur) return;
+    LAST_SCAN = scan;
+    const sp = LAST_SCAN.protection;
+    const pTxt = sp ? ` · ${sp.locked_slot_indices.length ? `锁槽${sp.locked_slot_indices.map(i => i + 1).join('/')}/` : ''}${sp.lock_grace ? '锁恩宠' : '不锁恩宠'}` : "";
+    $("scanSummary").innerHTML = `<div class="notice ${LAST_SCAN.truncated ? 'warn' : 'ok'}">${LAST_SCAN.max_depth} 轮 · ${LAST_SCAN.states_explored} 状态 · ${LAST_SCAN.elapsed_ms} ms${pTxt} · 池 ${LAST_SCAN.theoretical_pool_count} / 可达 ${LAST_SCAN.reachable_count} (★${LAST_SCAN.reachable_star_count})${LAST_SCAN.truncated ? ' [已截断]' : ''}</div>`;
     $("scanFilterRow").classList.remove("hidden");
     $("scanTableWrap").classList.remove("hidden");
     $("theoPoolWrap").classList.remove("hidden");
-    $("theoPoolSummary").textContent = `查看本绘卷理论全合法洗练词条池（共 ${LAST_SCAN.theoretical_pool_count} 个）`;
+    $("theoPoolSummary").textContent = `理论词条池 (${LAST_SCAN.theoretical_pool_count})`;
     renderScanTable();
     renderTheoPool();
   } catch (e) {
-    $("scanSummary").innerHTML = `<div class="notice err">扫描失败: ${esc(e.message)}</div>`;
+    if (currentEntry() === cur) $("scanSummary").innerHTML = `<div class="notice err">${esc(e.message)}</div>`;
   } finally {
-    btn.disabled = false; btn.textContent = "开始扫描";
+    btn.disabled = false; btn.textContent = "扫描";
   }
 }
 
@@ -1236,12 +1890,12 @@ function renderScanTable() {
   if (!LAST_SCAN) return;
   const q = $("scanFilterText").value.trim().toLowerCase();
   const starOnly = $("scanStarOnly").checked;
-  const rows = LAST_SCAN.reachable.filter((x) => (!starOnly || x.star) && (!q || x.name.toLowerCase().includes(q) || x.effect_hex.toLowerCase().includes(q)));
+  const rows = LAST_SCAN.reachable.filter((x) => (!starOnly || x.star) && (!q || x.name.toLowerCase().includes(q)));
   $("scanTableBody").innerHTML = rows.map((x) => `
     <tr class="${x.star ? 'star-row' : ''}">
       <td>${x.star ? '★' : ''}</td>
-      <td>${esc(x.name)} <span class="mono" style="color:var(--muted)">(${x.effect_hex})</span></td>
-      <td>第 ${x.earliest_round} 轮</td>
+      <td>${effectName(x)}</td>
+      <td>R${x.earliest_round}</td>
       <td>${esc(x.source)}</td>
       <td class="mono">${x.best_roll}% / ${x.best_value}</td>
       <td>${x.path.map((p) => `R${p.round}:${esc(p.label)}`).join(" → ")}</td>
@@ -1254,7 +1908,7 @@ function renderTheoPool() {
   $("theoPoolBody").innerHTML = LAST_SCAN.theoretical_pool.map((x) => `
     <tr class="${x.star ? 'star-row' : ''}">
       <td>${x.star ? '★' : ''}</td>
-      <td>${esc(x.name)} <span class="mono" style="color:var(--muted)">(${x.effect_hex})</span></td>
+      <td>${effectName(x)}</td>
       <td>${x.category}</td>
       <td class="mono">${x.weight}</td>
       <td class="mono">${x.base_prob_pct}%</td>

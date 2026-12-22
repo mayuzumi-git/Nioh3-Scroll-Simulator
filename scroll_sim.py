@@ -95,7 +95,10 @@ class Stream:
         return self.state >> 16
 
     def index(self, length: int) -> int:
-        hw = self.high_word()
+        return self.index_from_word(self.high_word(), length)
+
+    @staticmethod
+    def index_from_word(hw: int, length: int) -> int:
         val = int(f32_mul(f32_mul(f32(hw), _INV_65536), f32(length)))
         if val >= length:
             return length - 1
@@ -256,12 +259,16 @@ class SlotState:
         name = eff.name if eff else (
             "未完成的杰作" if self.effect_id == 1 else f"0x{self.effect_id:04X}"
         )
+        clo, chi = engine._group_conflicts.get(self.group_key, (0, 0))
         return {
             "slot": slot_index,
             "effect_id": self.effect_id,
             "effect_hex": f"0x{self.effect_id:04X}",
             "group_key": self.group_key,
+            "conflict_lo": clo,
+            "conflict_hi": chi,
             "name": name,
+            "color_grade": eff.color_grade if eff else 0,
             "value": self.value,
             "roll": self.roll,
             "category": self.category,
@@ -630,6 +637,7 @@ class ScrollEngine:
                     "effect_hex": f"0x{c.effect_id:04X}",
                     "group_key": c.group_key,
                     "name": eff.name,
+                    "color_grade": eff.color_grade,
                     "category": c.category,
                     "weight": c.weight,
                     "base_prob_pct": round(c.weight * 100.0 / total_w, 3),
@@ -797,6 +805,18 @@ class ScrollEngine:
         ]
         _, rng = reroll_seed(state.seed, grade, target, counter, entries)
 
+        category_draw, pool = self._replacement_pool(state, target, prior_groups, reveal, grade)
+        if category_draw:
+            rng.high_word()
+        eid = draw_weighted(pool, rng)
+        rv = self.roll(grade, rng)
+        return self._make_slot(eid, rv, grade, state.level, target, 0)
+
+    def _replacement_pool(
+        self, state: ScrollState, target: int, prior_groups: Sequence[int], reveal: bool, grade: int
+    ) -> Tuple[bool, List[Tuple[int, int]]]:
+        slots = state.slots
+        n = len(slots)
         caps = list(self._caps_cache[grade])
         used = [0] * 32
         pg_set = set(prior_groups)
@@ -821,12 +841,9 @@ class ScrollEngine:
                     caps[c] -= 1
                 used[c] += 1
 
-        # Category allocator draw when replacing an existing slot within occupied prefix
-        if target < n:
-            cpool = self.category_pool(grade, used)
-            if cpool:
-                cat = draw_weighted(cpool, rng)
-                used[cat] += 1
+        # The category draw advances the stream once, but its result does not
+        # change caps or the effect pool.
+        category_draw = target < n and bool(self.category_pool(grade, used))
 
         col = self.weight_slot(state.item_id, state.mode, reveal)
         old_id = slots[target].effect_id if target < n else None
@@ -842,9 +859,7 @@ class ScrollEngine:
             ):
                 pool.append((c.effect_id, c.weight))
 
-        eid = draw_weighted(pool, rng)
-        rv = self.roll(grade, rng)
-        return self._make_slot(eid, rv, grade, state.level, target, 0)
+        return category_draw, pool
 
     def _alternatives(self, state: ScrollState, counter: int, first: bool) -> List[Tuple[int, SlotState]]:
         prior_groups: List[int] = []
