@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
+<link rel="icon" href="data:,">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>仁王3 绘卷模拟器</title>
 <style>
@@ -485,10 +486,11 @@
       <div class="row-actions" style="justify-content:space-between">
         <div class="row-actions">
           <b style="color:var(--gold);font-size:12px">存档读取</b>
-          <span class="help-tip" tabindex="0" data-tip="只读扫描本机存档，也可选择 SAVEDATA.BIN。">?</span>
+          <span class="help-tip" tabindex="0" data-tip="选择 PC 版 SAVEDATA.BIN，仅在浏览器本地读取。">?</span>
         </div>
         <div class="row-actions">
-          <button class="small primary" onclick="scanLocalSaves()">扫描本机存档</button>
+          <button id="scanLocal" class="small primary hidden" onclick="scanLocalSaves()">扫描本机存档</button>
+          <span id="localReadHint" class="muted">浏览器本地读取，不上传存档</span>
           <label class="small" style="display:inline-flex;flex-direction:row;align-items:center;gap:6px;padding:4px 10px;border:1px solid var(--border);border-radius:6px;background:var(--panel-2);color:var(--text);cursor:pointer">
             选择文件
             <input id="saveFileInput" type="file" accept=".bin,.BIN" style="display:none" onchange="loadSaveFromFile(this)">
@@ -730,6 +732,12 @@
   </div>
 </div>
 
+<script src="data/scroll_data.js"></script>
+<script src="js/scroll_sim.js"></script>
+<script src="js/planner.js"></script>
+<script src="js/counter_infer.js"></script>
+<script src="js/save_reader.js"></script>
+<script src="js/local_api.js"></script>
 <script>
 // Keep help inside the active dialog and within the viewport.
 const bubble = document.createElement("div");
@@ -795,7 +803,30 @@ function openInfoModal() { $("infoModal").classList.remove("hidden"); }
 function closeInfoModal() { $("infoModal").classList.add("hidden"); }
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeInfoModal(); });
 
+let offline = true;
+async function detectMode() {
+  const params = new URLSearchParams(location.search);
+  if (/^https?:$/.test(location.protocol) && params.get("offline") !== "1" && params.get("static") !== "1") {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1800);
+    try {
+      const response = await fetch("/api/meta", {signal: controller.signal, cache: "no-store"});
+      const meta = response.ok && await response.json();
+      if (Array.isArray(meta?.capabilities) && meta.table_checks && meta.effect_catalog) {
+        offline = false;
+        return meta;
+      }
+    } catch {
+      // Static hosting, unreachable backend or non-JSON response.
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return Nioh3.localApi("/api/meta");
+}
+
 async function api(url, method = "GET", body = null) {
+  if (offline) return Nioh3.request(url, body ?? {});
   const opts = { method, headers: {} };
   if (body !== null) {
     opts.headers["Content-Type"] = "application/json";
@@ -869,11 +900,14 @@ function getEffectConflict(catItem) {
 
 async function loadMeta() {
   try {
-    META = await api("/api/meta");
+    META = await detectMode();
+    $("scanLocal").classList.toggle("hidden", offline);
+    $("localReadHint").classList.toggle("hidden", !offline);
     const ok = META.exact_tables_match;
     $("planMaximize").disabled = !META.capabilities?.includes("maximize_values");
     const hasSlotLock = !$("planMaximize").disabled && Array.isArray(META.capabilities) && META.capabilities.includes("slot_lock") && META.capabilities.includes("value_tiers");
     $("statusBadges").innerHTML = `
+      ${offline ? '<span class="badge badge-gold">纯前端离线版</span>' : ''}
       <span class="badge ${ok ? 'badge-green' : 'badge-gold'}">校验 ${META.tables_matched}/${META.tables_total}</span>
       ${hasSlotLock ? '<span class="badge badge-green">锁定就绪</span>' : '<span class="badge badge-red">后端过旧</span>'}
     `;
@@ -1364,23 +1398,17 @@ async function loadScrollsFromSelectedSave() {
   }
 }
 
-function loadSaveFromFile(input) {
+async function loadSaveFromFile(input) {
   const file = input.files && input.files[0];
   if (!file) return;
   $("saveStatus").innerHTML = `<div class="notice info">读取中...</div>`;
-  const reader = new FileReader();
-  reader.onload = async () => {
-    try {
-      const b64 = String(reader.result).split(",")[1] || "";
-      const res = await api("/api/saves/scrolls", "POST", { file_base64: b64 });
-      onSaveScrollsLoaded(res);
-    } catch (e) {
-      $("saveStatus").innerHTML = `<div class="notice err">${esc(e.message)}</div>`;
-    } finally {
-      input.value = "";
-    }
-  };
-  reader.readAsDataURL(file);
+  try {
+    onSaveScrollsLoaded(await Nioh3.localApi("/api/saves/scrolls", await file.arrayBuffer()));
+  } catch (e) {
+    $("saveStatus").innerHTML = `<div class="notice err">${esc(e.message)}</div>`;
+  } finally {
+    input.value = "";
+  }
 }
 
 function onSaveScrollsLoaded(res) {

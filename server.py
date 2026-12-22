@@ -12,7 +12,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Dict, List, Optional
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from archive_loader import load_game_data
 from counter_infer import infer_counter
@@ -101,11 +101,21 @@ def create_app_handler(engine: ScrollEngine, catalog: List[Dict[str, object]]):
 
         def do_GET(self) -> None:
             path = urlparse(self.path).path
-            if path in ("/", "/index.html"):
-                html_path = WEB_DIR / "index.html"
-                body = html_path.read_bytes()
+            if not path.startswith("/api/"):
+                types = {".js": "application/javascript", ".json": "application/json",
+                         ".css": "text/css", ".html": "text/html"}
+                try:
+                    target = (WEB_DIR / (unquote(path[1:]) or "index.html")).resolve()
+                    mime = types.get(target.suffix.lower())
+                    if not mime or not target.is_relative_to(WEB_DIR.resolve()) or not target.is_file():
+                        raise FileNotFoundError
+                    body = target.read_bytes()
+                except (OSError, ValueError, RuntimeError):
+                    self.send_error(404)
+                    return
                 self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Type", mime + "; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
