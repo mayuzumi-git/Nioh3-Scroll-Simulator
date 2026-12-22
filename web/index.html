@@ -91,12 +91,10 @@
     color: var(--gold);
     outline: none;
   }
-  .help-tip::after {
-    content: attr(data-tip);
-    position: absolute;
-    left: 50%;
-    bottom: calc(100% + 8px);
-    transform: translateX(-50%);
+  #helpBubble {
+    position: fixed;
+    width: min(280px, 100vw - 24px);
+    overflow-wrap: anywhere;
     background: #0d0f13;
     color: var(--text);
     border: 1px solid rgba(217,176,102,0.45);
@@ -105,16 +103,11 @@
     font-size: 12px;
     font-weight: 400;
     line-height: 1.45;
-    width: max-content;
-    max-width: 280px;
-    white-space: normal;
     box-shadow: 0 8px 24px rgba(0,0,0,0.55);
-    opacity: 0;
     pointer-events: none;
-    transition: opacity 0.12s ease;
-    z-index: 900;
+    z-index: 2000;
   }
-  .help-tip:hover::after, .help-tip:focus::after { opacity: 1; }
+
 
   main { max-width: 1280px; margin: 0 auto; padding: 14px 20px 36px; }
   .card {
@@ -394,7 +387,7 @@
   .infer-line input { width: 100%; min-width: 0; }
   .infer-line input[aria-invalid=true], #inferModal input[aria-invalid=true] { border-color: var(--red); }
   .infer-fixed { grid-column: 2 / -1; font-size: 13px; color: var(--muted); }
-  .infer-head, .infer-label, #inferHint { color: var(--muted); font-size: 12px; }
+  .infer-head, .infer-label { color: var(--muted); font-size: 12px; }
   .infer-label { display: none; }
   .infer-actions { margin: 12px 0; align-items: end; }
   #inferResults { max-height: 220px; overflow: auto; }
@@ -412,7 +405,7 @@
   #inferNames [role=option] { padding: 7px 10px; cursor: pointer; overflow-wrap: anywhere; }
   #inferNames [aria-selected=true] { color: var(--gold); }
   #inferNames .active, #inferNames [role=option]:hover { background: var(--gold-dim); }
-  #inferPaintHint { color: var(--gold); }
+
   .infer-line[data-index=""] .slot-num { color: var(--gold); background: var(--gold-dim); }
   #inferAdvance { margin: 6px 0; }
   #inferModal :focus-visible, #inferOpen:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
@@ -435,7 +428,7 @@
     <div id="statusBadges" class="row-actions">
       <span class="badge badge-gray">连接中...</span>
     </div>
-    <button class="small" onclick="openInfoModal()">机制与校验</button>
+    <button class="small" onclick="openInfoModal()">数据校验</button>
   </div>
 </header>
 
@@ -477,7 +470,7 @@
           <option value="1">DLC1</option>
         </select>
       </label>
-      <label><span style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap">初始态 <span class="help-tip" tabindex="0" data-tip="首通揭秘后：按首次通关后的揭秘结果显示；刚掉落初始态：保留未揭秘原貌（用修改器直接添加的绘卷，首次通关仍会被游戏揭秘替换）。">?</span></span>
+      <label><span style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap">初始态 <span class="help-tip" tabindex="0" data-tip="首通后显示揭秘结果。刚掉落时保留未揭秘词条。">?</span></span>
         <select id="cfgStage">
           <option value="finalized" selected>首通揭秘后</option>
           <option value="stage_one">刚掉落初始态</option>
@@ -492,7 +485,7 @@
       <div class="row-actions" style="justify-content:space-between">
         <div class="row-actions">
           <b style="color:var(--gold);font-size:12px">存档读取</b>
-          <span class="help-tip" tabindex="0" data-tip="纯只读扫描 %LOCALAPPDATA%\KoeiTecmo\NIOH3\Savedata\ 或手动选择 SAVEDATA.BIN，绝不修改存档。">?</span>
+          <span class="help-tip" tabindex="0" data-tip="只读扫描本机存档，也可选择 SAVEDATA.BIN。">?</span>
         </div>
         <div class="row-actions">
           <button class="small primary" onclick="scanLocalSaves()">扫描本机存档</button>
@@ -542,7 +535,7 @@
           <label style="flex-direction:row;align-items:center;gap:4px">洗练次数
             <input id="manualCounter" type="number" min="0" max="65535" style="width:68px;padding:3px 6px">
           </label>
-          <button class="small" id="inferOpen" disabled onclick="openInference()">高级：反推洗练次数</button>
+          <button class="small" id="inferOpen" disabled onclick="openInference()">反推洗练次数</button>
           <label style="flex-direction:row;align-items:center;gap:4px">添画
             <select id="manualPaintingDone" style="width:auto;padding:3px 6px">
               <option value="0">未完成</option>
@@ -557,8 +550,8 @@
 
     <div class="card">
       <div class="row-actions" style="justify-content:space-between;margin-bottom:8px">
-        <h2 style="margin:0">词条对照与本轮结算
-          <span class="help-tip" tabindex="0" data-tip="左右按同一槽位对齐。每次通关后无论是否替换，洗练次数都会 +1；替换不同槽位会进入不同的后续结果。">?</span>
+        <h2 style="margin:0">词条对照
+          <span class="help-tip" tabindex="0" data-tip="数字为数值和分位。每次通关洗练次数加一，替换的槽位会影响后续候选。">?</span>
         </h2>
         <div id="paintingStatusBadge"></div>
       </div>
@@ -578,16 +571,15 @@
   <!-- Tab 2: Planner & Scanner -->
   <section id="tab-plan" class="hidden">
     <div class="card">
-      <h2>目标词条规划
-        <span class="help-tip" tabindex="0" data-tip="星号词条自动匹配同名 A/B 双 ID。搜索或点击时即时检测与主词条/已锁槽位/已选目标的互斥冲突。">?</span>
+      <h2>目标词条
+        <span class="help-tip" tabindex="0" data-tip="同名词条优先选模拟器数值高的版本。无解时逐条降档。颜色代表游戏品级。">?</span>
       </h2>
 
       <div class="row-actions">
         <label for="planStart">规划与扫描起点</label>
         <select id="planStart" style="max-width:100%" onchange="jumpHistory(Number(this.value))"></select>
-        <span class="slot-meta">与模拟时间线同步</span>
+        <span class="help-tip" tabindex="0" data-tip="起点与时间线同步。载入旧方案会回到原起点。">?</span>
       </div>
-      <div class="notice info">同名数值词条优先选择模拟器数值较高的版本。找不到全高档方案时，依次允许 1 条、2 条或更多目标降档。颜色表示游戏品级。</div>
       <h3>星号词条</h3>
       <div id="starChips" class="chip-grid"></div>
 
@@ -632,14 +624,14 @@
           <span class="help-tip" tabindex="0" data-tip="保护已命中的首选版本，仅允许同一目标提升分位。低档版本仍可替换；要保留原词条，请单独锁槽。">?</span>
         </label>
         <label style="flex-direction:row;align-items:center;gap:6px;padding-bottom:7px;color:var(--gold)">
-          <input id="planMaximize" type="checkbox" style="width:auto" onchange="syncMaximize()" aria-describedby="maximizeHint">
-          追求极限
+          <input id="planMaximize" type="checkbox" style="width:auto" onchange="syncMaximize()">
+          追求极限 <span class="help-tip" tabindex="0" data-tip="先减少降档，再尽量接近各词条上限，最后比较轮数。未锁定的目标可暂时换掉，最终会补齐。">?</span>
         </label>
         <div>
           <button class="primary" style="width:100%" id="btnPlan" onclick="runPlan()">规划顺序</button>
         </div>
       </div>
-      <div id="maximizeHint" class="notice info hidden">优先减少降档，再比较各目标数值达到上限的比例，最后比较轮数。未手动锁定的目标可暂时换掉，最终必须全部找齐。搜索可能耗时更长。</div>
+
       <div id="planOrigin" role="status"></div>
       <div id="planResult" style="margin-top:10px"></div>
     </div>
@@ -688,13 +680,12 @@
   </section>
 </main>
 
-<dialog id="inferModal" class="modal-dialog" aria-labelledby="inferTitle" aria-describedby="inferHint">
+<dialog id="inferModal" class="modal-dialog" aria-labelledby="inferTitle">
   <div class="modal-head">
-    <h2 id="inferTitle">反推洗练次数</h2>
+    <h2 id="inferTitle">反推洗练次数 <span class="help-tip" tabindex="0" data-tip="按槽位填当前词条和本轮候选。至少填第一个可洗槽的候选。未添画时，最后一个可填槽左右留空，保底按 0 估算。">?</span></h2>
     <button class="small" type="button" onclick="$('inferModal').close()">关闭</button>
   </div>
   <div id="inferMeta" class="kv-strip"></div>
-  <p id="inferHint">先按绘卷顺序填写左侧当前词条，再填右侧本轮候选。至少填第一个可洗槽位的候选，建议填满。<br><span id="inferPaintHint"></span></p>
   <form id="inferForm" novalidate autocomplete="off">
     <fieldset id="inferFields">
       <div class="infer-line infer-head" aria-hidden="true">
@@ -702,14 +693,14 @@
       </div>
       <div id="inferRows"></div>
       <div id="inferNames" role="listbox" aria-label="词条名称" hidden></div>
-      <label class="infer-same"><input id="inferSame" type="checkbox">同名重算（洗回过同名词条或不确定时勾选）</label>
+      <label class="infer-same"><input id="inferSame" type="checkbox">同名重算 <span class="help-tip" tabindex="0" data-tip="洗回过同名词条或不确定时勾选。">?</span></label>
       <section id="inferNext" hidden>
         <div class="row-actions" style="justify-content:space-between">
-          <h3>第二轮核对</h3>
+          <h3>第二轮核对 · 仅跳过一次 <span class="help-tip" tabindex="0" data-tip="游戏中选一次“不替换词条”，再填下一轮候选。已推进过就直接填，勿重复推进。载入后使用第二轮状态。">?</span></h3>
           <button type="button" class="small" onclick="showFollowup(false)">返回单轮反推</button>
         </div>
-        <div class="notice info">在游戏里选择「不替换词条」，只推进一次。保留上面的第一轮记录，把下一轮候选名称填在下方。已经推进过就直接填，不要再推进。</div>
-        <label id="inferPaintChoice" class="infer-same"><input type="checkbox" id="inferPaintedNow" onchange="toggleNextPaint()">这一步触发了添画</label>
+
+        <label id="inferPaintChoice" class="infer-same"><input type="checkbox" id="inferPaintedNow" onchange="toggleNextPaint()">本轮已添画</label>
         <div id="inferNextRows" class="form-grid"></div>
         <div id="inferNewPaint" class="form-grid" hidden>
           <label>新添画的词条<input id="inferPaintName" data-names></label>
@@ -722,9 +713,9 @@
       </div>
     </fieldset>
     <div id="inferStatus" role="status"></div>
-    <button type="button" class="small primary" id="inferAdvance" hidden onclick="showFollowup(true)">用下一轮候选继续筛选</button>
+    <button type="button" class="small primary" id="inferAdvance" hidden onclick="showFollowup(true)">下一轮筛选</button>
     <div id="inferResults"></div>
-    <div class="notice warn">未添画时，保底按 0 起算，添画预测仅供参考。</div>
+
   </form>
 </dialog>
 
@@ -732,23 +723,54 @@
 <div id="infoModal" class="modal-backdrop hidden" onclick="if(event.target===this) closeInfoModal()">
   <div class="modal-dialog">
     <div class="modal-head">
-      <h2>机制说明与数据校验</h2>
+      <h2>数据校验 · SHA-256 <span class="help-tip" tabindex="0" data-tip="对比本地数据表与参考版本的校验值。">?</span></h2>
       <button class="small" onclick="closeInfoModal()">关闭</button>
     </div>
-    <ul style="color:var(--text);line-height:1.75;padding-left:18px;margin-top:0;font-size:13px">
-      <li><b>确定性 LCG：</b><code>state = (state * 69069 + 1) mod 2³²</code>，<code>high_word = state >> 16</code>。</li>
-      <li><b>与仁王2差异：</b>无小型隐藏词条池；每轮从完整合法池（约 101 个，含 20 个星号 ID）按权重抽取，剔除旧词条、互斥组与分类上限。</li>
-      <li><b>核心公式 (<code>0x24FF688</code>)：</b><code>low32(d + c + rarity * c * (d >> 16) + 7 * (slot << 16) + sum(raw_id * min(roll, 100)))</code>，丢弃 <code>(slot + c) &amp; 31</code> 次抽样后抽取。</li>
-      <li><b>推进规则：</b>每轮通关 <code>Counter</code> 均 +1（包括不替换词条）。</li>
-      <li><b>添画：</b><code>~(seed &amp; 0x0FFFFFFF)</code> + <code>pity</code>，门槛 <code>2999/4500/5999/7500/9000/10000</code>；触发后按新槽位与 <code>c+1</code> 在非揭秘列抽取并插入恩宠前。</li>
-      <li><b>画龙点睛：</b><code>+(seed &amp; 0x0FFFFFFF)</code> + ID=1 <code>roll</code>，门槛 <code>1999..8999/9000</code>；升 R5 时按 <code>[90, 100]</code> 取最大分位。</li>
-    </ul>
-    <h3 style="color:var(--gold);margin:12px 0 6px;font-size:13px">本地数据表 SHA-256 校验</h3>
     <div id="tableCheckList" class="table-wrap"></div>
   </div>
 </div>
 
 <script>
+// Keep help inside the active dialog and within the viewport.
+const bubble = document.createElement("div");
+bubble.id = "helpBubble";
+bubble.role = "tooltip";
+let helpAnchor;
+function hideHelp() { helpAnchor = null; bubble.remove(); }
+function showHelp(icon) {
+  helpAnchor = icon;
+  bubble.textContent = icon.dataset.tip;
+  (icon.closest("dialog") || document.body).append(bubble);
+  positionHelp();
+}
+function positionHelp() {
+  if (!helpAnchor) return;
+  const r = helpAnchor.getBoundingClientRect();
+  if (!r.width || r.top < 0 || r.bottom > innerHeight) return hideHelp();
+  const x = r.left + (r.width - bubble.offsetWidth) / 2;
+  const y = r.top - bubble.offsetHeight - 8;
+  bubble.style.left = Math.max(8, Math.min(x, document.documentElement.clientWidth - bubble.offsetWidth - 8)) + "px";
+  bubble.style.top = (y >= 8 ? y : r.bottom + 8) + "px";
+}
+for (const icon of document.querySelectorAll(".help-tip")) {
+  icon.setAttribute("aria-label", icon.dataset.tip);
+  icon.setAttribute("role", "button");
+  icon.onmouseenter = icon.onfocus = () => showHelp(icon);
+  icon.onmouseleave = icon.onblur = hideHelp;
+  icon.onclick = e => { e.preventDefault(); showHelp(icon); };
+  icon.onkeydown = e => {
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); showHelp(icon); }
+  };
+}
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && bubble.isConnected) {
+    e.preventDefault();
+    hideHelp();
+  }
+});
+document.addEventListener("scroll", positionHelp, true);
+window.addEventListener("resize", hideHelp);
+
 let META = null;
 let HISTORY = []; // [{label, state, prediction}]
 let HIST_IDX = -1;
@@ -1164,8 +1186,6 @@ function openInference() {
     const grace = slots.findIndex(s => s.grace);
     const at = grace < 0 ? slots.length : grace;
     if (inferCanPaint) slots.splice(at, 0, null);
-    $("inferPaintHint").textContent = inferCanPaint
-      ? `未添画时，最下面一行可填写的词条（槽 ${at+1}）左右都留空。已添画则照常填写。` : "";
     $("inferRows").replaceChildren(...slots.map(inferRow));
     numberInferRows();
   }
@@ -1215,7 +1235,7 @@ $("inferForm").addEventListener("submit", async event => {
     const painting = painted ? $("inferPaintName").value.trim() : "";
     if (painted && !painting) return inferError("请填新添画的词条名称。", $("inferPaintName"));
     if (painted) names.push($("inferPaintOffer").value.trim());
-    if (!names.some(Boolean)) return inferError("请至少填一个下一轮候选，建议填满。", inputs[0]);
+    if (!names.some(Boolean)) return inferError("至少填一个下一轮候选", inputs[0]);
     followup = {names, painting};
   }
   $("inferFields").disabled = true;
@@ -1229,14 +1249,13 @@ $("inferForm").addEventListener("submit", async event => {
     const n = r.matches.length;
     const uncertain = n > 1 || r.matches.some(m => m.ambiguous);
     $("inferAdvance").hidden = !!followup || !uncertain;
-    const info = n ? `找到 ${n} 个可能的洗练次数。${followup ? "载入的是推进一次后的状态。" : uncertain ? "可以先补全候选，或选择下方的下一轮筛选。" : "载入会重建时间线。"}`
-      : followup ? "两轮无法对应。请核对是否只推进一次、选择了不替换，以及是否触发添画。无需再次推进。"
-      : "没有匹配。请核对种子、类型、添画和候选，尝试勾选同名重算或增大次数上限。";
+    const info = n ? `匹配 ${n} 组${followup ? " · 第二轮" : ""}`
+      : followup ? "两轮不匹配，请核对候选和添画" : "无匹配，请核对输入或提高次数上限";
     $("inferStatus").innerHTML = `<div class="notice ${n && !uncertain ? 'ok' : 'warn'}">${info} · ${r.elapsed_ms} ms</div>`;
     for (const m of r.matches) {
       const el = document.createElement("div");
       el.className = "row-actions infer-result";
-      el.innerHTML = `<b>洗练次数 ${followup ? m.original_counter + " → " : ""}${m.counter}</b>${m.ambiguous ? '<span>有多种词条组合，载入其中一组后预测可能有偏差</span>' : ''}<button type="button" class="small" aria-label="载入洗练次数 ${m.counter}">载入</button>`;
+      el.innerHTML = `<b>洗练次数 ${followup ? m.original_counter + " → " : ""}${m.counter}</b>${m.ambiguous ? '<span>组合不唯一</span>' : ''}<button type="button" class="small" aria-label="载入洗练次数 ${m.counter}">载入</button>`;
       el.querySelector("button").onclick = () => loadInference(m, n);
       $("inferResults").append(el);
     }
@@ -1268,10 +1287,10 @@ async function loadInference(match, count) {
     HISTORY = [{label: "反推", ...data}];
     HIST_IDX = 0;
     inferNote = [
-      count > 1 ? "洗练次数有多个匹配" : "",
-      match.ambiguous ? "有多种词条组合，后续预测可能有偏差" : "",
-      "剩余战斗次数未知",
-      data.prediction.painting.eligible ? "添画保底未知，按 0 起算" : ""
+      count > 1 ? "次数不唯一" : "",
+      match.ambiguous ? "组合不唯一" : "",
+      "反推结果",
+      data.prediction.painting.eligible ? "添画保底估值 0" : ""
     ].filter(Boolean).join(" · ");
     renderSim();
     $("inferModal").close();
@@ -1708,7 +1727,6 @@ function syncMaximize() {
     lock.checked = lock.dataset.previous === "true";
   }
   lock.disabled = enabled;
-  $("maximizeHint").classList.toggle("hidden", !enabled);
 }
 
 function showPlanOrigin() {
@@ -1719,8 +1737,7 @@ function showPlanOrigin() {
   const {start, targetNames} = LAST_PLAN;
   const same = start === currentEntry();
   box.className = "notice " + (same ? "info" : "warn");
-  box.textContent = `上次规划从「${start.label}」洗练 ${start.state.counter} 次开始 · ${targetNames.join("、")}`
-    + (same ? "" : "。载入演练会回到该起点，重新规划则使用上方所选状态。");
+  box.textContent = `方案起点 · ${start.label} · 洗练 ${start.state.counter} 次 · ${targetNames.join("、")}${same ? "" : " · 起点已变更"}`;
 }
 
 async function runPlan() {
@@ -1791,7 +1808,7 @@ function renderPlanResult() {
   }
 
   if (r.maximize_values && !r.numeric_targets) {
-    valMsgs.push('<div class="notice info">所选目标没有可提升的数值，已按最少轮数规划。</div>');
+    valMsgs.push('<div class="notice info">无数值目标 · 最少轮数</div>');
   }
   const solsHtml = r.solutions.map((sol, si) => {
     const lower = sol.downgraded || [];
@@ -1802,9 +1819,9 @@ function renderPlanResult() {
       return `<span>槽${s.slot+1} ${effectName(s)}${value}</span>`;
     }).join("");
     const quality = (lower.length
-      ? `<div class="notice warn">本次搜索降档 ${lower.length} 条 · ${lower.map(esc).join("、")}</div>` : "")
+      ? `<div class="notice warn">降档 ${lower.length} 条 · ${lower.map(esc).join("、")}</div>` : "")
       + `<div class="plan-effects">${summary}</div>`;
-    if (sol.rounds === 0) return `<div class="notice ok">已满足全部目标，${r.maximize_values ? "本次搜索未找到数值更高的方案" : "无需洗练"}</div>${quality}`;
+    if (sol.rounds === 0) return `<div class="notice ok">目标已达成 · ${r.maximize_values ? "未找到更高值" : "无需洗练"}</div>${quality}`;
     const rows = sol.steps.map((st) => {
       const ce = st.chosen_effect;
       const actText = ce ? `${esc(st.action_label)} → ${ce.star ? '★ ' : ''}${effectName(ce)} (${ce.roll}%)` : "不替换";
