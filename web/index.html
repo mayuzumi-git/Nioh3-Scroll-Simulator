@@ -809,6 +809,8 @@ document.addEventListener("scroll", positionHelp, true);
 window.addEventListener("resize", hideHelp);
 
 let META = null;
+// Keep the loaded input separate from the masked RNG seed and unsaved edits.
+let loadedSeed = "";
 let HISTORY = []; // [{label, state, prediction}]
 let HIST_IDX = -1;
 let SELECTED_TARGETS = []; // [{name, effect_ids, star}]
@@ -1186,7 +1188,7 @@ function refreshPlatform() {
   const ready = inferBase && !configDirty;
   $("inferOpen").disabled = !psMode || !ready;
   $("inferOpen").textContent = ready && inferDraft === inferBase ? "继续 PS 校准" : "开始 PS 校准";
-  $("psTip").textContent = ready ? `种子 ${inferBase.displayed_seed} · R${inferBase.rarity} · 首通后`
+  $("psTip").textContent = ready ? `种子 ${loadedSeed} · R${inferBase.rarity} · 首通后`
     : "请先选择「首通揭秘后」，再点载入。";
 }
 $("seedConfig").addEventListener("input", () => {
@@ -1372,7 +1374,7 @@ function openInference() {
     resetInference();
     $("inferForm").reset();
     refreshPlatform();
-    $("inferMeta").textContent = `${inferBase.item_name} · 种子 ${inferBase.displayed_seed} · R${inferBase.rarity} Lv.${inferBase.level}`;
+    $("inferMeta").textContent = `${inferBase.item_name} · 种子 ${loadedSeed} · R${inferBase.rarity} Lv.${inferBase.level}`;
     const engine = new Nioh3.ScrollEngine();
     paths = Nioh3.psOrigins(engine, inferBase);
     $("inferOrigin").replaceChildren(new Option("自动核对可用来源", "auto"),
@@ -1555,6 +1557,7 @@ async function initScroll() {
     configDirty = false;
     inferCanPaint = data.prediction.painting.eligible;
     inferNote = "";
+    loadedSeed = payload.seed;
     HISTORY = [{ label: "初始", state: data.state, prediction: data.prediction }];
     HIST_IDX = 0;
     renderSim();
@@ -1625,7 +1628,7 @@ function renderSaveScrollTable() {
   const list = SAVE_SCROLLS.filter((entry) => {
     if (!q) return true;
     const st = entry.state;
-    const hay = [String(entry.inventory_slot + 1), st.item_name, st.seed_hex, String(st.displayed_seed), ...st.slots.map((s) => s.name)].join(" ").toLowerCase();
+    const hay = [String(entry.inventory_slot + 1), st.item_name, String(st.seed), Nioh3.hex(st.seed, 8), st.seed_hex, String(st.displayed_seed), ...st.slots.map((s) => s.name)].join(" ").toLowerCase();
     return hay.includes(q);
   });
   $("saveScrollCount").textContent = `${list.length}/${SAVE_SCROLLS.length}`;
@@ -1640,7 +1643,7 @@ function renderSaveScrollTable() {
       <tr>
         <td class="mono">#${entry.inventory_slot + 1}</td>
         <td><b>${esc(st.item_name)}</b> <span class="badge badge-gold">R${st.rarity}</span> Lv.${st.level} ${flags.join(" ")}</td>
-        <td class="mono">${st.displayed_seed}</td>
+        <td class="mono">${st.seed}</td>
         <td>${st.counter}次 / ${st.painting_done ? '已添画' : '未添画'} / 剩${st.attempts}次</td>
         <td style="max-width:340px">${effStr}</td>
         <td style="white-space:nowrap">
@@ -1656,7 +1659,8 @@ async function loadSaveScrollIntoSim(idx) {
   if (!entry) return;
   try {
     const data = await api("/api/init", "POST", { record_hex: entry.record_hex });
-    $("cfgSeed").value = String(data.state.displayed_seed);
+    loadedSeed = String(data.state.seed);
+    $("cfgSeed").value = loadedSeed;
     $("cfgItem").value = String(data.state.item_id);
     $("cfgRarity").value = String(data.state.rarity);
     $("cfgLevel").value = String(data.state.level);
@@ -1781,7 +1785,7 @@ function renderSim() {
 
   $("scrollMeta").innerHTML = `
     <span><b>${esc(st.item_name)}</b></span>
-    <span>绘卷种子 <b class="mono">${st.displayed_seed}</b></span>
+    <span>绘卷种子 <b class="mono">${esc(loadedSeed)}</b></span>
     <span><b>R${st.rarity}</b> Lv.${st.level}</span>
     <span>洗练次数 <b>${pred.counter}→${pred.next_counter}</b></span>
     <span>添画 <b>${st.painting_done ? '已完成' : '未完成'}</b></span>
