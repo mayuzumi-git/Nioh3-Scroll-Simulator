@@ -72,8 +72,8 @@
       }
       const extraNormal = userNormal.length - baseNormal.length;
       if (transfer) {
-        if (extraNormal < 0 || extraNormal > 2)
-          throw Error("槽位数量不符：合轴来源应为 5～7 条词条，实际填写了 " + rows.length + " 条。");
+        if (baseNormal.length !== 4 || extraNormal < 0 || extraNormal > g - 3)
+          throw Error("槽位数量不符：合轴来源应为 5～" + (g + 2) + " 条词条，实际填写了 " + rows.length + " 条。");
       } else {
         const canPaint = e.painting_eligible(base);
         if (extraNormal !== 0 && !(extraNormal === 1 && canPaint)) {
@@ -90,17 +90,16 @@
         if (k === "placeholder") return basePhIdx;
         const pos = normalPos++;
         if (pos < baseNormal.length) return baseNormal[pos];
-        if (transfer && pos === baseNormal.length) return -1;
+        if (transfer && g === 5 && pos === baseNormal.length) return -1;
         return null;
       });
     } else {
       order = base.slots.map((_, i) => i);
-      // PS rows always use the visible six-slot R5 layout. -1 represents
-      // the unknown extra slot, distinct from a subsequent R5 painting.
-      if (transfer) order.splice(4, 0, -1);
+      // -1 is the R5 transfer slot. A later painting uses null at either grade.
+      if (transfer && g === 5 && rows.length >= 6) order.splice(4, 0, -1);
       const visible = order.map((_, i) => i);
       if (rows.length === order.length + 1 && e.painting_eligible(base)) {
-        const at = transfer ? 5 : insertAt(base.slots);
+        const at = transfer && g === 5 ? 5 : insertAt(base.slots);
         order.splice(at, 0, null);
         visible.splice(at, 0, null);
       }
@@ -120,7 +119,7 @@
       normalByName.get(c.name).add(c.id);
     }
     const rolls = e.legalRolls(g);
-    const oldGrade = transfer ? 4 : origin === "finish" && g === 4 ? 3 : null;
+    const oldGrade = transfer ? g - 1 : origin === "finish" && g === 4 ? 3 : null;
     const inherited = oldGrade ? e.legalRolls(g, oldGrade) : rolls;
     const options = rows.map((row, i) => {
       const idx = order[i],
@@ -185,9 +184,22 @@
             roll
           });
           if (accepts(x)) slots.push(x);
+          else if (transfer && idx !== null) {
+            const oldValue = e.normalize_slot(id, roll, Nioh3.value_level(oldGrade, base.level))[2];
+            if (oldValue !== x.value) {
+              const kept = SlotState.from_dict({...x, value: oldValue});
+              if (accepts(kept)) slots.push(kept);
+            }
+          }
         }
         if (sameName && original.effect_id === id && accepts(original) && !slots.some(x => same(x, original)))
           slots.unshift(original);
+        if (transfer && sameName && original.effect_id === id && !accepts(original)) {
+          for (const raw of e.priorValues(original, oldGrade, base.level)) {
+            const kept = SlotState.from_dict({...original, value:raw});
+            if (accepts(kept) && !slots.some(x => same(x, kept))) slots.unshift(kept);
+          }
+        }
         if (slots.length) variants.push(slots);
       }
       if (!variants.length) throw Error(invalid);

@@ -33,14 +33,26 @@
         before = after;
       }
     }
+    if (s.rarity === 4 && !unfinished && hasGrace) {
+      const old = previous(3, "no");
+      const pool = e.grace_pool(s.item_id, 4, Nioh3.grace_mask(s.item_id, s.seed));
+      if (old.slots.length === 4 && pool.length) {
+        const id = Nioh3.draw_weighted(pool, new Nioh3.Stream(s.seed & 0xfffffff));
+        const grace = e._make_slot(id, 0, 4, s.level, 4, 0x82);
+        add("transfer", "合轴 R3 → R4", old.with({
+          rarity: 4, slots: [...old.slots, grace], flags: (old.flags & ~0x30000000) >>> 0, pity: 0
+        }), "保留原 4 槽的 R3 分位和数值，按种子补 R4 恩宠。");
+      }
+    }
     if (s.rarity === 5 && s.revision > 1) {
       const old = previous(4, "no");
       if (old.slots.length === 5 && old.slots.at(-1).is_grace) {
-        // 0x24FFE78 clears painting for R5. Do not fabricate a sixth
-        // effect: parseRows will enumerate the observed extra normal slot.
-        add("transfer", "合轴 R4 → R5（推测）", old.with({
+        // Keep the predicted fill separate: an already painted R4 may differ.
+        add("transfer", "合轴 R4 → R5", old.with({
           rarity: 5, flags: (old.flags & ~0x20000000) >>> 0, pity: 0
-        }), "按普通 R4 底卷、保留原恩宠推算。第 5 槽按实机填，可能来自旧添画或合轴补槽。升阶后可再次添画。");
+        }), "保留前 4 槽的 R4 分位、数值和原恩宠，在恩宠前补第 5 槽。升阶后可再添画。已添画 R4 底卷仍待实机核对。");
+        const path = paths.at(-1);
+        path.fill = e.replace_slot(path.base, 5, 0, [], false);
       }
     }
     // Some early scroll types have no R5 Grace lottery. The direct
@@ -188,7 +200,7 @@
       paths = paths.filter(p => {
         if (Nioh3.parseValue(body.fixed_value, [fixedOption(e,p)]).length) return true;
         if (p.id !== "transfer") return false;
-        warnings.push("合轴固定数值与推测底卷不符，仍保留合轴路径。");
+        warnings.push("合轴固定数值与底卷推算不符，仍保留合轴路径。");
         return true;
       });
       if (!paths.length) throw Error("槽位 1 固定数值与所选来源不符，请核对等级和来源。");
@@ -201,7 +213,17 @@
     const errors = [], reverse = [];
     let truncated = false, partial = false, searchedLayer = null;
     function record(p, hits, method) {
-      for (const m of hits) matches.push({...m, origin:p.id, label:p.label, method});
+      for (const m of hits) {
+        if (p.fill && m.state.slots.length >= 6 && !m.state.slots[4].grace) {
+          const fifth = m.state.slots[4];
+          const fill = p.fill;
+          if (fifth.effect_id !== fill.effect_id || fifth.roll !== fill.roll || fifth.value !== fill.value) {
+            const note = "第 5 槽与未添画底卷的初始补槽不同，可能已洗练。已添画 R4 合轴仍待实机核对。";
+            if (!warnings.includes(note)) warnings.push(note);
+          }
+        }
+        matches.push({...m, origin:p.id, label:p.label, method});
+      }
     }
     function failed(p, err) {
       if (paths.length === 1) throw err;
@@ -211,7 +233,7 @@
     for (const p of paths) {
       try {
         const parsed = Nioh3.parseRows(e, p.base, body.rows, p.id, !!body.flexible, mode);
-        partial ||= !!parsed.locked.size || p.id === "transfer";
+        partial ||= !!parsed.locked.size;
         if (limit <= 5 && p.start && (!rowGrace || rowGrace === p.grace)) {
           const hits = forward(e, p, parsed, limit, rounds, 20000);
           if (hits) {

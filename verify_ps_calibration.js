@@ -126,7 +126,9 @@ assert.equal(before.slots.length,6);
 const transferred = before.with({rarity:5,pity:0,flags:0});
 const next = skip(transferred);
 const observed = [{painting:e.effects[next.slots[5].effect_id].name,names:names(next)}];
-const match = run(r5, transferred, observed, {grace:e.effects[before.slots[5].effect_id].name}).matches;
+const synthetic = run(r5, transferred, observed, {grace:e.effects[before.slots[5].effect_id].name});
+assert.ok(!synthetic.confirmed_unique && synthetic.warnings.some(w=>w.includes("已添画 R4")));
+const match = synthetic.matches;
 assert.equal(match.length,1);
 assert.equal(match[0].origin,"transfer");
 assert.equal(match[0].counter,8);
@@ -173,6 +175,91 @@ function flexRows(s) {
   }));
   while (out.length < 7) out.push({effect_name: "", cand_name: "", retry_same: false});
   return out;
+}
+
+// SAVEDATA02 #1 and #8 after transfer and reveal. Only c=0 is from PC.
+for (const [seed,g,level,fixed,slots,expected] of [
+  [319284114,4,188,"+11",[
+    [0x3f41,84,11,0x46,0,0],[0x5a80,78,0,13,0,1],[0xdb20,68,47,3,0,0],
+    [0x92e0,73,86,9,0,0],[0x590c,0,0,12,0x82,0]
+  ],[[0xc21e,91,0],[0xa051,90,9],[0xa031,88,72]]],
+  [355791663,5,187,"-4.7%",[
+    [0xd40a,91,47,0x45,0,0],[0xba1c,92,0,13,0,1],[0x3097,94,150,13,4,0],
+    [0xd411,89,65,28,0,0],[0x2efc,93,77,27,0,0],[0x4fa3,0,0,12,2,0]
+  ],[[0xe2e1,94,0],[0x774f,92,135],[0x190a,92,96],[0x3f41,95,11]]]
+]) {
+  const loaded = e.finalize_first_clear(e.stage_generate(0xd523,seed,g,level,2,false,"no"));
+  const p = Nioh3.psOrigins(e,loaded).find(x=>x.id==="transfer");
+  assert.equal(Nioh3.fixedOption(e,p).display_value,fixed);
+  const initial = p.base.slots.slice();
+  if (g===5) initial.splice(4,0,p.fill);
+  const first = p.base.with({slots:initial});
+  assert.deepEqual(initial.map(x=>x.key_tuple()),slots);
+  assert.deepEqual(offers(first).map(x=>[x.effect_id,x.roll,x.value]),expected);
+  function input(s) {
+    const rows = flexRows(s);
+    s.slots.forEach((x,i)=>{
+      if (i && !x.is_grace) rows[i].value = Nioh3.formatValue(e.effects[x.effect_id].value_format,x.value);
+    });
+    return rows;
+  }
+  const args = {origin:"transfer",same_mode:"all",fixed_value:fixed,rows:input(first),max_counter:0};
+  const auto = run(loaded,first,[],{rows:flexRows(first),origin:"auto",fixed:p.fixed,max_counter:0});
+  assert.ok(auto.matches.some(m=>m.origin==="transfer" && m.counter===0));
+  if (g===4) {
+    const old = e.finalize_first_clear(e.stage_generate(0xd523,seed,3,186,2,false,"no"));
+    assert.deepEqual(initial.slice(0,4),old.slots);
+    const tooMany = flexRows(skip(first));
+    tooMany[6].effect_name = "体力";
+    assert.throws(()=>Nioh3.parseRows(e,p.base,tooMany,"transfer",true),/5～6/);
+  }
+  if (g===5) {
+    assert.deepEqual(Nioh3.parseRows(e,p.base,flexRows(p.base),"transfer",true).order,[0,1,2,3,4]);
+    assert.equal(args.rows[3].value,"-6.5%");
+    for (const [name,id,roll,raw] of [
+      [args.rows[3].effect_name,0xd411,89,65],[args.rows[3].effect_name,0xd411,93,67],
+      ["体力",0xa73d,91,355],["体力",0xa73d,91,374]
+    ]) {
+      const value = Nioh3.formatValue(e.effects[id].value_format,raw);
+      const opts = e.valueOptions(name,g,level,4);
+      assert.ok(Nioh3.parseValue(value,opts).some(o=>o.candidates.some(c=>c.effect_id===id && c.roll===roll)));
+      const rows = input(first);
+      rows[3] = {...rows[3],effect_name:name,value};
+      const parsed = Nioh3.parseRows(e,p.base,rows,"transfer",true,"all");
+      assert.ok(parsed.options[3].flat().some(x=>x.effect_id===id && x.roll===roll && x.value===raw));
+    }
+  }
+  const result = run(loaded,first,[],args);
+  assert.deepEqual(result.matches.map(m=>[m.origin,m.counter]),[["transfer",0]]);
+  assert.deepEqual(result.matches[0].state.slots,first.to_dict(e).slots);
+  assert.equal(result.confirmed_unique,true);
+  const after = skip(first), later = skip(after);
+  assert.equal(after.slots.length,g+2);
+  const rounds = [{painting:e.effects[after.slots.at(-2).effect_id].name,names:names(after)}, {names:names(later)}];
+  const replay = run(loaded,first,rounds,args).matches[0];
+  assert.equal(replay.counter,2);
+  assert.deepEqual(replay.state.slots,later.to_dict(e).slots);
+  const replaced = e.predict_round_fast(after)[4].find(([choice])=>choice===2)[1];
+  const hit = run(loaded,replaced,[{names:names(skip(replaced))}],{
+    ...args,rows:input(replaced),max_counter:3,same_mode:"auto"
+  }).matches.find(m=>m.original_counter===2);
+  assert.ok(hit.state.painting_done && hit.counter===3);
+  assert.deepEqual(hit.state.slots,skip(replaced).to_dict(e).slots);
+}
+
+// A level-sensitive R3 slot, unlike the four in #1, changes at Lv.188.
+{
+  const loaded = e.finalize_first_clear(e.stage_generate(0xd523,23,4,188,2,false,"no"));
+  const p = Nioh3.psOrigins(e,loaded).find(x=>x.id==="transfer");
+  const old = e.finalize_first_clear(e.stage_generate(0xd523,23,3,186,2,false,"no"));
+  const first = p.base.with({slots:[...old.slots,p.base.slots[4]]});
+  const rows = flexRows(first), original = p.base.slots[3];
+  assert.deepEqual([old.slots[3].value,original.value],[236,238]);
+  rows[3].value = "+236";
+  const opts = e.valueOptions(rows[3].effect_name,4,188,3,false,null,original);
+  assert.ok(Nioh3.parseValue("+236",opts).some(o=>o.candidates.some(c=>c.roll===69)));
+  const result = run(loaded,first,[],{origin:"transfer",rows,max_counter:0});
+  assert.deepEqual(result.matches[0].state.slots,first.to_dict(e).slots);
 }
 
 // Actual zh-CN templates, including duplicate values across colors and rolls.

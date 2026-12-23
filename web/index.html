@@ -1304,13 +1304,13 @@ function refreshValues(visible) {
     if (input.dataset.cache === key) continue;
     input.dataset.cache = key;
     retry.querySelector("input").checked = false;
-    const extra = visible.some((p,j) => p.id === "transfer" && pos <= 4 ||
-      p.id === "finish" && g === 4 && initial[j]) ? g-1 : null;
+    const transfer = visible.findIndex(p => p.id === "transfer" && pos < g);
+    const extra = transfer >= 0 || visible.some((p,j) => p.id === "finish" && g === 4 && initial[j]) ? g-1 : null;
     const special = initial.some(x => x?.is_special_slot);
     const ids = new Set(initial.filter(Boolean).map(x => x.effect_id));
     for (const p of visible) for (const reveal of [true,false])
       for (const x of e.candidates(p.base,reveal,g,special ? [false,true] : null)) ids.add(x.id);
-    const opts = input.optionsList = normal && name ? e.valueOptions(name,g,inferBase.level,extra,special,ids) : [];
+    const opts = input.optionsList = normal && name ? e.valueOptions(name,g,inferBase.level,extra,special,ids,initial[transfer]) : [];
     const numeric = opts.some(o => o.display_value);
     input.disabled = !numeric && new Set(opts.map(o => o.color_grade)).size < 2;
     input.closest("label").style.display = input.disabled ? "none" : "";
@@ -1334,7 +1334,8 @@ function showOrigins() {
   } else if (choices.length === 1) {
     note = choices[0].note;
   } else {
-    note = "会分别核对各条路径。固定词条相同也可能有不同来源。合轴仅推测普通 R4 底卷。";
+    note = "会分别核对各条路径。固定词条相同也可能有不同来源。";
+    if (choices.some(p => p.fill)) note += "已添画 R4 合轴仍待实机核对。";
   }
   if (baseChoices.length && expectedGraces.length) {
     note += ` 预期恩宠：${expectedGraces.join(" / ")}。`;
@@ -1359,12 +1360,7 @@ function showOrigins() {
     let hasGrace = rows.slice(1).some(r => GRACE_NAMES.has(r.querySelector('[name="effect_name"]')?.value.trim()));
     let hasPh = rows.slice(1).some(r => r.querySelector('[name="effect_name"]')?.value.trim() === PLACEHOLDER_NAME);
     const slotName = (p, i) => {
-      if (p.id === "transfer") {
-        if (i < 4) return e.effects[p.base.slots[i].effect_id].name;
-        if (i === 5) return e.effects[p.base.slots[4].effect_id].name;
-        return "";
-      }
-      const s = p.base.slots[i];
+      const s = p.fill && i === 4 ? p.fill : p.base.slots[p.fill && i > 4 ? i-1 : i];
       if (!s) return "";
       return s.is_placeholder ? PLACEHOLDER_NAME : e.effects[s.effect_id].name;
     };
@@ -1594,7 +1590,7 @@ $("inferForm").addEventListener("input", () => {
   showOrigins();
 });
 $("inferModal").addEventListener("close", () => {
-  if ($("inferFields").disabled) resetInference();
+  if (!$("inferModal").open && $("inferFields").disabled) resetInference();
 });
 $("inferForm").addEventListener("submit", async event => {
   event.preventDefault();
@@ -1712,7 +1708,6 @@ async function loadInference(match, uncertain) {
     inferNote = [
       match.label, uncertain ? "状态未确定，仅供试算" : "",
       match.ambiguous ? "组合不唯一" : "",
-      match.origin === "transfer" ? "合轴补槽和数值待实机核对" : "",
       "反推结果",
       data.prediction.painting.eligible ? "添画保底估值 " + data.state.pity : ""
     ].filter(Boolean).join(" · ");

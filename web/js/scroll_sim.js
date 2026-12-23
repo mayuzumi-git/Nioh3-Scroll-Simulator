@@ -275,18 +275,34 @@
           rolls.add(this.roll_from_indices(grade, j, k));
       return [...rolls].sort((a, b) => a - b);
     }
-    valueOptions(name, g, level, extra = null, special = false, ids = null) {
+    // The material can raise the level without updating an untouched slot.
+    priorValues(slot, grade, level) {
+      const values = new Set();
+      for (let l = 1; l < Math.min(level, 200); l++)
+        values.add(this.normalize_slot(slot.effect_id, slot.roll, value_level(grade, l))[2]);
+      values.delete(slot.value);
+      return values;
+    }
+    valueOptions(name, g, level, extra = null, special = false, ids = null, original = null) {
       const groups = new Map();
       const rolls = this.legalRolls(g, extra);
+      const levels = new Set([value_level(g, level)]);
+      if (extra != null) levels.add(value_level(extra, level));
       for (const eff of this._scroll_rows) {
         if (eff.name !== name || eff.is_special !== special || ids && !ids.has(eff.id)) continue;
-        for (const roll of rolls) {
-          const raw = this.normalize_slot(eff.id, roll, value_level(g, level))[2];
+        const add = (roll, raw) => {
           const display = formatValue(eff.value_format, raw);
           const key = eff.color_grade + ":" + raw;
           if (!groups.has(key)) groups.set(key, {color_grade: eff.color_grade,
             display_value: display, raw_value: raw, candidates: []});
-          groups.get(key).candidates.push({effect_id: eff.id, roll});
+          const candidates = groups.get(key).candidates;
+          const last = candidates.at(-1);
+          if (last?.effect_id !== eff.id || last.roll !== roll) candidates.push({effect_id: eff.id, roll});
+        };
+        for (const roll of rolls) {
+          for (const lv of levels) add(roll, this.normalize_slot(eff.id, roll, lv)[2]);
+          if (original?.effect_id === eff.id && original.roll === roll && extra != null)
+            for (const raw of this.priorValues(original, extra, level)) add(roll, raw);
         }
       }
       return [...groups.values()].sort((a,b) => a.color_grade - b.color_grade || a.raw_value - b.raw_value);
