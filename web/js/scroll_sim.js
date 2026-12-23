@@ -16,7 +16,7 @@
   const mode_gate = (flags, word, kind, hell, mask) => !(flags & 4 && kind === 1 || flags & 8 && kind === 0 || flags & 2048 && hell) && !!(word & mask & 7);
   const actionLabel = i => i === null ? "不替换词条" : "替换槽位 " + (i + 1);
   const insertAt = slots => {
-    const i = slots.findIndex(s => s.is_grace);
+    const i = slots.findIndex(s => s.is_grace || s.is_placeholder);
     return i < 0 ? slots.length : i;
   };
   class Stream {
@@ -65,6 +65,33 @@
     const rng = new Stream(mul(y ^ y >>> 11, 0x8001) + (z >>> 16));
     rng.index(10000);
     return rng.index(10000) < threshold;
+  }
+  const valueColors = ["白", "黄", "蓝", "紫", "绿", "橙"];
+  function formatValue(format, raw) {
+    switch (format) {
+      case "percent_plus": return "+" + (raw / 10).toFixed(1) + "%";
+      case "percent_minus": return "-" + (raw / 10).toFixed(1) + "%";
+      case "integer_plus": return "+" + raw;
+      case "integer": return String(raw);
+      default: return "";
+    }
+  }
+  function parseValue(input, options, color = null) {
+    const text = String(input ?? "").normalize("NFKC").replace(/−/g, "-").replace(/\s/g, "");
+    const grade = text ? valueColors.indexOf(text[0]) : -1;
+    const v = grade < 0 ? text : text.slice(1);
+    return options.filter(o => {
+      if (color != null && color !== o.color_grade || grade >= 0 && grade !== o.color_grade) return false;
+      if (!v || v === "不限") return true;
+      if (typeof input === "number") return input === o.raw_value;
+      if (!o.display_value || !/^[+-]?\d+(?:\.\d+)?%?$/.test(v)) return false;
+      const percent = o.display_value.endsWith("%");
+      if (v.endsWith("%") && !percent) return false;
+      const n = Number(v.replace("%", ""));
+      if (/^\d+$/.test(v) && n === o.raw_value) return true;
+      if (/^[+-]/.test(v) && v[0] !== o.display_value[0] && !(v[0] === "+" && !percent)) return false;
+      return Math.abs(n) === Math.abs(Number(o.display_value.replace("%", "")));
+    });
   }
   class SlotState {
     constructor(group_key, effect_id, value, roll, cat_flags, eff_flags, slot_flag = 0) {
@@ -240,6 +267,29 @@
         hi
       } = this.gd.rarity_roll_rows[g];
       return int(f(f(lo) + f(f((hi - lo) * (j + k + (j === k ? 10 : 0))) / 100))) & 255;
+    }
+    legalRolls(g, extra = null) {
+      const rolls = new Set();
+      for (const grade of new Set([g, extra])) if (grade != null)
+        for (let j = 0; j < 46; j++) for (let k = 0; k < 46; k++)
+          rolls.add(this.roll_from_indices(grade, j, k));
+      return [...rolls].sort((a, b) => a - b);
+    }
+    valueOptions(name, g, level, extra = null, special = false, ids = null) {
+      const groups = new Map();
+      const rolls = this.legalRolls(g, extra);
+      for (const eff of this._scroll_rows) {
+        if (eff.name !== name || eff.is_special !== special || ids && !ids.has(eff.id)) continue;
+        for (const roll of rolls) {
+          const raw = this.normalize_slot(eff.id, roll, value_level(g, level))[2];
+          const display = formatValue(eff.value_format, raw);
+          const key = eff.color_grade + ":" + raw;
+          if (!groups.has(key)) groups.set(key, {color_grade: eff.color_grade,
+            display_value: display, raw_value: raw, candidates: []});
+          groups.get(key).candidates.push({effect_id: eff.id, roll});
+        }
+      }
+      return [...groups.values()].sort((a,b) => a.color_grade - b.color_grade || a.raw_value - b.raw_value);
     }
     roll(g, rng) {
       return this.roll_from_indices(g, rng.index(46), rng.index(46));
@@ -438,11 +488,16 @@
       if (slots.length < 6 && slots.some(x => x.is_placeholder)) {
         const tmp = s.with({slots, rarity: 5});
         const prior = this._alternatives(tmp, 0, false, false).map(([, x]) => x.group_key);
-        slots.push(this.replace_slot(tmp, slots.length, 0, prior, false));
+        const added = this.replace_slot(tmp, slots.length, 0, prior, false);
+        const at = slots.findIndex(x => x.is_placeholder);
+        slots.splice(at < 0 ? slots.length : at, 0, added);
       }
       return s.with({
         slots
       });
+    }
+    finishing_eligible(s) {
+      return !(s.flags & 0x10000000) && s.slots.some(x => x.is_placeholder);
     }
     painting_eligible(s) {
       if (s.rarity === 4 && s.slots.some(x => x.is_placeholder)) return false;
@@ -464,6 +519,12 @@
     }
     finishing_touches_ticket(seed, pity) {
       return this.ticket(seed & MASK, Math.max(0, Math.min(100, pity)), [0x60cb, 0x32e1, 0x3534]);
+    }
+    finishing_blocked(s) {
+      if (s.rarity !== 4 || s.revision <= 1 || this.item(s.item_id).playthrough > 2) return false;
+      const pity = s.slots.find(x => x.is_placeholder).roll;
+      const {draw, threshold} = this.finishing_touches_ticket(s.seed, pity);
+      return draw < threshold && !this.grace_pool(s.item_id, 5, grace_mask(s.item_id, s.seed)).length;
     }
     apply_finishing_touches(s) {
       const slots = s.slots.slice(),
@@ -494,7 +555,9 @@
       }
       const rarity = Math.min(s.rarity + 1, s.revision > 1 ? 5 : 4),
         d = s.seed & MASK;
-      const grace_id = draw_weighted(this.grace_pool(s.item_id, rarity, grace_mask(s.item_id, s.seed)), new Stream(d)),
+      const pool = this.grace_pool(s.item_id, rarity, grace_mask(s.item_id, s.seed));
+      if (!pool.length) throw Error(`缺少 R${rarity} 恩宠数据，无法推算点睛后的状态。`);
+      const grace_id = draw_weighted(pool, new Stream(d)),
         eff = this.effects[grace_id];
       slots.splice(i, 1);
       slots.push(this._make_slot(grace_id, 0, rarity, s.level, slots.length, 130));
@@ -523,7 +586,8 @@
     }
     predict_round_fast(s, preserved = false) {
       const choices = this._alternatives(s, s.counter, false),
-        eligible = this.painting_eligible(s);
+        hasFT = this.finishing_eligible(s),
+        eligible = !hasFT && this.painting_eligible(s);
       const {
         draw,
         threshold
@@ -533,6 +597,7 @@
       };
       const success = eligible && draw < threshold,
         counter = s.counter + 1 & 65535;
+      if (hasFT && this.finishing_blocked(s)) return [choices, false, 0, 0, []];
       const branches = [[null, null], ...choices].map(([choice, replacement]) => {
         const slots = s.slots.slice();
         if (choice !== null) slots[choice] = replacement;
@@ -541,6 +606,10 @@
           counter,
           attempts: preserved ? s.attempts : Math.max(0, s.attempts - 1)
         });
+        if (hasFT) {
+          const [state, info] = this.apply_finishing_touches(next);
+          return [choice, state, null, info];
+        }
         let added = null;
         if (success) {
           added = this.replace_slot(next, slots.length, counter, [], false);
@@ -554,29 +623,24 @@
     predict_round(s, pres = 0) {
       const attempt_preserved = preserve_attempt(s.seed, s.counter, pres);
       const [choices, success,,, paths] = this.predict_round_fast(s, attempt_preserved),
-        next = paths[0][1];
+        next = paths[0]?.[1] ?? s.with({
+          counter: s.counter + 1 & 65535,
+          attempts: attempt_preserved ? s.attempts : Math.max(0, s.attempts - 1)
+        });
       const {
         draw,
         threshold
       } = this.painting_ticket(s.seed, s.pity);
-      let finishing_touches = {
-        eligible: false
-      };
-      const placeholder = s.slots.find(x => x.is_placeholder);
-      if (placeholder && !(s.flags & 0x10000000)) {
-        const pity = placeholder.roll,
-          {
-            draw,
-            threshold
-          } = this.finishing_touches_ticket(s.seed, pity);
-        finishing_touches = {
-          eligible: true,
-          pity,
-          draw,
-          threshold,
-          success: draw < threshold
-        };
-      }
+      let ft = paths[0]?.[3];
+      if (!paths.length) ft = {...this.finishing_touches_ticket(s.seed, s.slots.find(x => x.is_placeholder).roll), success: true};
+      const finishing_touches = ft ? {
+        eligible: true,
+        pity: s.slots.find(x => x.is_placeholder).roll,
+        draw: ft.draw,
+        threshold: ft.threshold,
+        success: ft.success
+      } : {eligible: false};
+      if (!paths.length) finishing_touches.error = "缺少 R5 恩宠数据，无法推算点睛后的状态。";
       return {
         counter: s.counter,
         next_counter: next.counter,
@@ -585,14 +649,15 @@
         remaining_attempts: next.attempts,
         rerolls: choices.map(([i, x]) => x.to_dict(i, this)),
         painting: {
-          eligible: this.painting_eligible(s),
+          eligible: !ft && this.painting_eligible(s),
           draw,
           threshold,
           success,
           next_pity: next.pity
         },
         finishing_touches,
-        branches: paths.map(([choice, state, added]) => ({
+        branches: paths.map(([choice, state, added, finishing_touches_result = null]) => ({
+          finishing_touches_result,
           choice,
           action_label: actionLabel(choice),
           painting_effect: added ? added.to_dict(state.slots.indexOf(added), this) : null,
@@ -645,7 +710,7 @@
     cmp,
     actionLabel,
     insertAt,
-    value_level,
+    value_level, formatValue, parseValue, valueColors,
     assembly_seed,
     seed_mask,
     grace_mask,

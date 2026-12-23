@@ -173,6 +173,8 @@ def _matches(offers, observed):
 def _after_skip(engine, state, painting):
     # Match what actually happened, rather than guessing the hidden pity counter.
     state = replace(state, counter=(state.counter + 1) & 0xFFFF)
+    if engine.finishing_eligible(state):
+        return engine.apply_finishing_touches(state)[0]
     if not painting:
         return state
     n = len(state.slots)
@@ -197,7 +199,7 @@ def infer_counter(engine: ScrollEngine, base: ScrollState, rows, max_counter=100
         if not isinstance(followup, dict) or not isinstance(followup.get("names"), list):
             raise ValueError("请填写下一轮候选。")
         painting = str(followup.get("painting") or "").strip()
-        if painting and (added or not engine.painting_eligible(base)):
+        if painting and (added or engine.finishing_eligible(base) or not engine.painting_eligible(base)):
             raise ValueError("这张绘卷不能再次添画。")
         next_order = order.copy()
         if painting and painting not in normal_by_name:
@@ -233,6 +235,8 @@ def infer_counter(engine: ScrollEngine, base: ScrollState, rows, max_counter=100
     def changes(slots):
         return sum(s != base.slots[j] for s, j in zip(slots, order) if j is not None)
 
+    # R5 boosts each slot separately, so equal weighted sums may diverge.
+    split = bool(next_names) and engine.finishing_eligible(base)
     matches = {}
     checks = 0
     # A sum is interchangeable only with identical slot IDs. Different IDs can
@@ -243,10 +247,13 @@ def infer_counter(engine: ScrollEngine, base: ScrollState, rows, max_counter=100
         filters = _offer_filters(engine, template, observed)
         if not filters:
             continue
-        sums, collisions = {}, {}
+        sums, collisions, alternatives = {}, {}, defaultdict(list)
         for slots in product(*variant):
             key = sum(s.effect_id * min(s.roll, 100) for s in slots) & MASK
             if key in sums:
+                if split:
+                    alternatives[key].append(slots)
+                    continue
                 # Keep the representative requiring the fewest replacements.
                 if changes(slots) < changes(sums[key]):
                     slots, sums[key] = sums[key], slots
@@ -255,8 +262,9 @@ def infer_counter(engine: ScrollEngine, base: ScrollState, rows, max_counter=100
                 sums[key] = slots
 
         for counter in range(minimum, limit + 1):
-            for key in _screen(template, counter, filters, sums):
-                slots = sums[key]
+            hits = _screen(template, counter, filters, sums)
+            candidates = ((key, slots) for key in hits for slots in (sums[key], *alternatives.get(key, ())))
+            for key, slots in candidates:
                 if counter < len(base.slots) and changes(slots) > counter:
                     continue
                 state = replace(template, counter=counter, slots=slots)

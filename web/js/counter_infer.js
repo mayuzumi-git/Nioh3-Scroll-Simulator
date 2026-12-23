@@ -15,27 +15,102 @@
     if (/^[+-]?\d+$/.test(String(raw).trim()) && +raw >= low && +raw <= high) return +raw;
     throw Error(label + "需填写 " + low + "～" + high + " 的整数。");
   }
-  function parseRows(e, base, rows, origin) {
+  const PLACEHOLDER_NAME = "未完成的杰作";
+  function graceMap(e) {
+    const map = new Map();
+    for (const c of e.gd.effects_in_order) if (c.is_grace) map.set(c.name, c);
+    return map;
+  }
+  function isEmptyRow(r) {
+    return !clean(r.effect_name) && !clean(r.cand_name) &&
+      (r.value == null || clean(r.value) === "") && (r.cand_value == null || clean(r.cand_value) === "");
+  }
+  function parseRows(e, base, rawRows, origin, flexible = false, mode = "manual") {
     const g = base.rarity;
     if (![3, 4, 5].includes(g) || !base.slots.length || base.slots.length > 7) throw Error("请先载入有效的绘卷。");
-    if (!Array.isArray(rows) || rows.length > 7 || rows.some(x => !x || typeof x !== "object" || Array.isArray(x))) throw Error("请按顺序填写绘卷槽位。");
-    const order = base.slots.map((_, i) => i);
+    if (!Array.isArray(rawRows) || rawRows.length > 7 || rawRows.some(x => !x || typeof x !== "object" || Array.isArray(x))) throw Error("请按顺序填写绘卷槽位。");
     const transfer = origin === "transfer";
-    // PS rows always use the visible six-slot R5 layout. -1 represents
-    // the unknown extra slot, distinct from a subsequent R5 painting.
-    if (transfer) order.splice(4, 0, -1);
-    const visible = order.map((_, i) => i);
-    if (rows.length === order.length + 1 && e.painting_eligible(base)) {
-      const at = transfer ? 5 : insertAt(base.slots);
-      order.splice(at, 0, null);
-      visible.splice(at, 0, null);
+    const graces = graceMap(e);
+    const useFlexible = !!(origin && (flexible || (rawRows.length > 0 && rawRows.some(r => !("base_index" in r)))));
+    let rows = rawRows;
+    let order;
+    let kinds = null;
+    if (useFlexible) {
+      let end = rawRows.length;
+      while (end > 1 && isEmptyRow(rawRows[end - 1])) end--;
+      rows = rawRows.slice(0, end);
+      if (rows.length < 2) throw Error("请按实机填写槽位 2 起的词条。");
+      kinds = rows.map((row, i) => {
+        if (i === 0) return "fixed";
+        const name = clean(row.effect_name);
+        if (!name) throw Error("槽位 " + (i + 1) + " 当前词条不能为空，请按顺序填写；多余槽位请留空在末尾。");
+        if (graces.has(name)) return "grace";
+        if (name === PLACEHOLDER_NAME) return "placeholder";
+        return "normal";
+      });
+      const graceIdxs = kinds.map((k, i) => k === "grace" ? i : -1).filter(i => i >= 0);
+      const phIdxs = kinds.map((k, i) => k === "placeholder" ? i : -1).filter(i => i >= 0);
+      if (graceIdxs.length > 1) throw Error("一张绘卷最多只能有一个恩宠槽位，请核对。");
+      if (phIdxs.length > 1) throw Error("一张绘卷最多只能有一个「未完成的杰作」槽位，请核对。");
+      if (graceIdxs.length && phIdxs.length) throw Error("「未完成的杰作」与恩宠不能同时存在，请核对。");
+      const baseGraceIdx = base.slots.findIndex(s => s.is_grace);
+      const basePhIdx = base.slots.findIndex(s => s.is_placeholder);
+      const baseNormal = base.slots.map((s, i) => !s.is_grace && !s.is_placeholder ? i : -1).filter(i => i >= 0);
+      const userNormal = kinds.map((k, i) => k === "fixed" || k === "normal" ? i : -1).filter(i => i >= 0);
+      if (basePhIdx >= 0 && !phIdxs.length) {
+        if (g === 4 && (rows.length === 7 || graceIdxs.length))
+          throw Error("当前载入的是尚未点睛的 R4 杰作卷。若已升至 R5 神宝，请先在顶部将「稀有度」设为 R5 神宝并重新载入；若该 R4 卷原本就带恩宠，请将「掉落时的未完成杰作」选为「无未完成的杰作」并重新载入。");
+        throw Error("当前载入的绘卷带有「未完成的杰作」，请在对应槽位选择「未完成的杰作」。");
+      }
+      if (basePhIdx < 0 && phIdxs.length)
+        throw Error("当前来源不含「未完成的杰作」。若实机仍带有未完成的杰作，请在顶部选择 R3/R4 及「有未完成的杰作」并重新载入。");
+      if (baseGraceIdx >= 0 && !graceIdxs.length)
+        throw Error("请填写该绘卷的恩宠槽位（在对应槽位选择实机恩宠）。");
+      if (baseGraceIdx < 0 && graceIdxs.length) {
+        if (g === 3) throw Error("R3 绘卷不会拥有恩宠。若已升阶至 R4/R5，请先在顶部切换为当前稀有度并重新载入。");
+        throw Error("当前来源不含恩宠槽位，请核对稀有度与绘卷类型。");
+      }
+      const extraNormal = userNormal.length - baseNormal.length;
+      if (transfer) {
+        if (extraNormal < 0 || extraNormal > 2)
+          throw Error("槽位数量不符：合轴来源应为 5～7 条词条，实际填写了 " + rows.length + " 条。");
+      } else {
+        const canPaint = e.painting_eligible(base);
+        if (extraNormal !== 0 && !(extraNormal === 1 && canPaint)) {
+          if (g < 5 && rows.length === 7)
+            throw Error("R" + g + " 绘卷最多 " + (g === 3 ? 5 : 6) + " 条词条。若已升阶至 R5 神宝，请先在顶部将「稀有度」设为 R5 神宝并重新载入。");
+          const minSlots = base.slots.length;
+          const maxSlots = minSlots + Number(canPaint);
+          throw Error("槽位数量不符：当前来源应为 " + (minSlots === maxSlots ? minSlots : minSlots + "～" + maxSlots) + " 条词条，实际填写了 " + rows.length + " 条。");
+        }
+      }
+      let normalPos = 0;
+      order = kinds.map(k => {
+        if (k === "grace") return baseGraceIdx;
+        if (k === "placeholder") return basePhIdx;
+        const pos = normalPos++;
+        if (pos < baseNormal.length) return baseNormal[pos];
+        if (transfer && pos === baseNormal.length) return -1;
+        return null;
+      });
+    } else {
+      order = base.slots.map((_, i) => i);
+      // PS rows always use the visible six-slot R5 layout. -1 represents
+      // the unknown extra slot, distinct from a subsequent R5 painting.
+      if (transfer) order.splice(4, 0, -1);
+      const visible = order.map((_, i) => i);
+      if (rows.length === order.length + 1 && e.painting_eligible(base)) {
+        const at = transfer ? 5 : insertAt(base.slots);
+        order.splice(at, 0, null);
+        visible.splice(at, 0, null);
+      }
+      if (rows.some(r => !("base_index" in r))) throw Error("'base_index'");
+      if (rows.length !== order.length || rows.some((r, i) => r.base_index !== visible[i])) throw Error("请按初始槽位顺序填写，添画只能在恩宠前新增一次。");
     }
-    if (rows.some(r => !("base_index" in r))) throw Error("'base_index'");
-    if (rows.length !== order.length || rows.some((r, i) => r.base_index !== visible[i])) throw Error("请按初始槽位顺序填写，添画只能在恩宠前新增一次。");
     const normalByName = new Map(),
       specialByName = new Map(),
       observed = new Map(),
-      all = new Set();
+      optional = new Set(), locked = new Set();
     for (const c of e._scroll_rows) if (c.is_special) {
       if (!specialByName.has(c.name)) specialByName.set(c.name, new Set());
       specialByName.get(c.name).add(c.id);
@@ -44,22 +119,28 @@
       if (!normalByName.has(c.name)) normalByName.set(c.name, new Set());
       normalByName.get(c.name).add(c.id);
     }
-    for (let j = 0; j < 46; j++) for (let k = 0; k < 46; k++) all.add(e.roll_from_indices(g, j, k));
-    const rolls = [...all].sort((a, b) => a - b);
+    const rolls = e.legalRolls(g);
     const oldGrade = transfer ? 4 : origin === "finish" && g === 4 ? 3 : null;
-    const inherited = new Set(rolls);
-    if (oldGrade) {
-      for (let j = 0; j < 46; j++) for (let k = 0; k < 46; k++)
-        inherited.add(e.roll_from_indices(oldGrade, j, k));
-    }
+    const inherited = oldGrade ? e.legalRolls(g, oldGrade) : rolls;
     const options = rows.map((row, i) => {
-      const original = base.slots[order[i]],
+      const idx = order[i],
+        original = idx !== null && idx >= 0 ? base.slots[idx] : undefined,
         initial = original?.to_dict(i, e),
         label = "槽位 " + (i + 1);
       const name = clean(row.effect_name),
         cand = clean(row.cand_name);
-      const value = number(row.value, label + " 当前数值", -999999, 999999),
+      const value = origin ? row.value ?? null : number(row.value, label + " 当前数值", -999999, 999999),
         cv = number(row.cand_value, label + " 候选数值", -999999, 999999);
+      if (kinds && kinds[i] === "grace") {
+        if (cand || cv !== null) throw Error(label + " 是恩宠，不能填写候选词条。");
+        const eff = graces.get(name);
+        if (original && original.is_grace && original.effect_id === eff.id) return [[original]];
+        return [[e._make_slot(eff.id, 0, g, base.level, i, original?.is_grace ? original.eff_flags : 2)]];
+      }
+      if (kinds && kinds[i] === "placeholder") {
+        if (cand || cv !== null) throw Error(label + " 是未完成的杰作，不能填写候选词条。");
+        return [[original]];
+      }
       if (original && !initial.rerollable) {
         if (cand || cv !== null || name && name !== initial.name || value !== null && value !== original.value) throw Error(label + " 是固定槽，请核对绘卷参数。");
         return [[original]];
@@ -69,8 +150,27 @@
       if (cand && !names.has(cand)) throw Error(label + " 候选词条不在该绘卷词条池中，请从列表选择。");
       observed.set(i, [names.get(cand), cv]);
       const sameName = original && initial.name === name,
-        invalid = label + " 当前数值不符，请核对或留空。";
-      if (sameName && value === null && !row.retry_same) return [[original]];
+        invalid = label + " 当前数值或颜色不符，请核对或留空。";
+      const color = number(row.color_grade, label + " 颜色品级", 0, 5);
+      function accepts(x) {
+        const eff = e.effects[x.effect_id];
+        if (color !== null && color !== eff.color_grade) return false;
+        if (value == null || value === "") return true;
+        if (typeof value === "number") return value === x.value;
+        const option = {color_grade: eff.color_grade, raw_value: x.value,
+          display_value: Nioh3.formatValue(eff.value_format, x.value)};
+        return (Array.isArray(value) ? value : [value]).some(v =>
+          v && typeof v === "object" ? v.raw_value === x.value &&
+            (v.color_grade == null || v.color_grade === eff.color_grade) :
+            Nioh3.parseValue(v, [option]).length);
+      }
+      if (sameName && !row.retry_same && accepts(original) && (origin || value === null)) {
+        if (mode === "manual") {
+          locked.add(i);
+          return [[original]];
+        }
+        if (mode === "auto") optional.add(i);
+      }
       if (!sameName && !names.has(name)) throw Error(label + " 当前词条无效，请从列表选择。");
       const ids = new Set(names.get(name));
       if (sameName) ids.add(original.effect_id);
@@ -84,8 +184,10 @@
             value: x.value,
             roll
           });
-          if (value === null || value === x.value) slots.push(x);
+          if (accepts(x)) slots.push(x);
         }
+        if (sameName && original.effect_id === id && accepts(original) && !slots.some(x => same(x, original)))
+          slots.unshift(original);
         if (slots.length) variants.push(slots);
       }
       if (!variants.length) throw Error(invalid);
@@ -97,7 +199,7 @@
       for (let j = 0; j < i; j++) if (variants.every(([a]) => options[j].every(([b]) => conflict(a, b)))) throw Error("槽位 " + (i + 1) + " 当前词条与槽位 " + (j + 1) + " 重复或互斥，请核对。");
     });
     return {
-      options,
+      options, optional, locked,
       observed,
       normalByName, specialByName,
       order
@@ -157,18 +259,18 @@
       limit = number(maxCounter, "最大洗练次数", 0, 65535);
     if (limit === null) throw Error("请填写最大洗练次数。");
     const {
-        options,
+        options, optional,
         observed,
         normalByName, specialByName,
         order
-      } = parseRows(e, base, rows, ps?.origin),
+      } = ps?.parsed || parseRows(e, base, rows, ps?.origin, !!ps?.flexible, ps?.mode),
       added = order.includes(null),
       nextNames = new Map();
     let painting = "";
     if (followup != null) {
       if (!Array.isArray(followup.names)) throw Error("请填写下一轮候选。");
       painting = clean(followup.painting);
-      if (painting && (added || !e.painting_eligible(base))) throw Error("这张绘卷不能再次添画。");
+      if (painting && (added || e.finishing_eligible(base) || !e.painting_eligible(base))) throw Error("这张绘卷不能再次添画。");
       const nextOrder = [...order];
       if (painting && !normalByName.has(painting)) throw Error("请从列表中选择实际添画的词条。");
       let indices = [...observed.keys()];
@@ -188,66 +290,74 @@
     }
     // A transfer may have inherited changed slots before the current
     // counter began. Do not infer a minimum from those replacements.
-    const counted = i => order[i] !== null && ps?.origin !== "transfer";
+    // Grace and placeholder slots are never rerolled, so exclude them too.
+    const counted = i => order[i] !== null && order[i] >= 0 && ps?.origin !== "transfer" &&
+      !base.slots[order[i]].is_grace && !base.slots[order[i]].is_placeholder;
     const minimum = Math.max(+added, options.filter((v, i) => counted(i) && !v.some(xs => xs.some(x => same(x, base.slots[order[i]])))).length);
     const combos = options.reduce((a, v) => a * v.reduce((n, x) => n + x.length, 0), 1);
-    if (combos * (limit + 1) > 40000000 || combos > 1000000) throw Error("组合过多，请缩小最大洗练次数；确定同名槽位未洗过时，可关闭同名重算。");
-    const changes = slots => slots.filter((x, i) => counted(i) && !same(x, base.slots[order[i]])).length;
-    // Equal weighted sums can diverge on a successful R5 boost, as it
-    // takes the maximum separately for each individual slot.
-    const split = ps?.rounds.some(r => r.finish === "success");
+    const layer = ps?.layer;
+    const split = e.finishing_eligible(base) && (nextNames.size || ps?.rounds?.length);
     const results = new Map();
-    let checks = 0;
-    for (const variant of product(options)) {
+    const budget = ps?.budget ?? {work: 40000000, checks: 30000};
+    const changed = (x, i) => order[i] >= 0 && order[i] !== null && !same(x, base.slots[order[i]]);
+    const domains = options.map((v, i) => layer === 0 && optional.has(i) ? [[base.slots[order[i]]]] : v);
+    let truncated = false;
+    for (const variant of product(domains)) {
+      if (minimum > limit || truncated) break;
+      if (variant.filter((xs,i) => counted(i) && xs.every(x => changed(x,i))).length > limit) continue;
       const template = base.with({
         slots: variant.map(v => v[0]),
         flags: (base.flags | (added ? 0x20000000 : 0)) >>> 0
       });
       const filters = offerFilters(e, template, observed);
       if (!filters.length) continue;
-      const sums = new Map(),
-        collisions = new Map(), alternatives = new Map();
-      for (let slots of product(variant)) {
-        const key = slots.reduce((n, x) => n + Math.imul(x.effect_id, Math.min(100, x.roll)), 0) >>> 0;
-        if (sums.has(key)) {
-          if (split) {
-            if (!alternatives.has(key)) alternatives.set(key, []);
-            alternatives.get(key).push(slots);
-            continue;
-          }
-          const old = sums.get(key);
-          if (changes(slots) < changes(old)) {
-            sums.set(key, slots);
-            slots = old;
-          }
-          collisions.set(key, Math.min(collisions.get(key) ?? 8, changes(slots)));
-        } else sums.set(key, slots);
-      }
-      for (let counter = minimum; counter <= limit; counter++) {
-        let hits = sums.keys();
-        for (const {
-          i,
-          category,
-          allowed
-        } of filters) {
-          const [, rng] = reroll_seed(base.seed, base.rarity, i, counter, []);
+      // The LCG is affine in S. Precompute its coefficient and offset once per offer/counter.
+      for (const filter of filters) {
+        const {i, category} = filter;
+        filter.a = new Int32Array(limit + 1);
+        filter.b = new Uint32Array(limit + 1);
+        for (let c = minimum; c <= limit; c++) {
+          const [, rng] = reroll_seed(base.seed, base.rarity, i, c, []);
           if (category) rng.high_word();
           rng.high_word();
           let a = 1;
           for (let j = 0; j < rng.draws; j++) a = Math.imul(a, 69069);
-          const pass = [];
-          for (const k of hits) if (allowed[Math.imul(a, k) + rng.state >>> 16]) pass.push(k);
-          hits = pass;
-          if (!hits.length) break;
+          filter.a[c] = a;
+          filter.b[c] = rng.state;
         }
-        for (const key of hits) for (const slots of alternatives.has(key)
-          ? [sums.get(key), ...alternatives.get(key)] : [sums.get(key)]) {
-          if (counter < base.slots.length && changes(slots) > counter) continue;
-          let state = template.with({
-            counter,
-            slots
-          });
-          if (++checks > 30000) throw Error("符合条件的组合过多，请多填几个候选词条或缩小次数范围。");
+      }
+      const slots = [];
+      const terms = variant.map((xs, i) => xs.map(x => ({
+        x, weight: Math.imul(x.effect_id, Math.min(100, x.roll)),
+        change: +(counted(i) && changed(x, i)),
+        retry: Number(optional.has(i) && changed(x, i))
+      })));
+      const required = [0], remaining = [0];
+      for (let i = terms.length - 1; i >= 0; i--) {
+        required.unshift(required[0] + Number(terms[i].every(t => t.change)));
+        remaining.unshift(remaining[0] + Number(terms[i].some(t => t.retry)));
+      }
+      // Only successful hits need collision tracking. A later R5 boost can
+      // separate equal sums, so replay each slot vector before merging.
+      const hits = new Map();
+      function visit(i, key, changes, retries) {
+        if (changes + required[i] > limit || layer != null &&
+            (retries > layer || retries + remaining[i] < layer)) return;
+        if (i < terms.length) {
+          for (const t of terms[i]) {
+            if (--budget.work < 0) truncated = true;
+            if (truncated) return;
+            slots[i] = t.x;
+            visit(i + 1, (key + t.weight) >>> 0, changes + t.change, retries + t.retry);
+          }
+          return;
+        }
+        counters: for (let counter = Math.max(minimum, changes); counter <= limit; counter++) {
+          if (--budget.work < 0) { truncated = true; return; }
+          for (const f of filters)
+            if (!f.allowed[(Math.imul(f.a[counter], key) + f.b[counter]) >>> 16]) continue counters;
+          if (--budget.checks < 0) { truncated = true; return; }
+          let state = template.with({counter, slots: slots.slice()});
           if (e._alternatives(state, counter, false).some(([i, x]) => {
             const [ids, v] = observed.get(i);
             return ids && !ids.has(x.effect_id) || v !== null && x.value !== v;
@@ -257,7 +367,9 @@
             state = state.with({
               counter: counter + 1 & 65535
             });
-            if (painting) {
+            if (e.finishing_eligible(state)) {
+              [state] = e.apply_finishing_touches(state);
+            } else if (painting) {
               const slot = e.replace_slot(state, slots.length, state.counter, [], false);
               if (e.effects[slot.effect_id].name !== painting) continue;
               const after = slots.slice();
@@ -270,11 +382,11 @@
             if (e._alternatives(state, state.counter, false).some(([i, x]) => nextNames.has(i) && e.effects[x.effect_id].name !== nextNames.get(i))) continue;
           }
           if (ps) {
-            state = Nioh3.replayPS(e, state, ps.rounds);
+            state = Nioh3.replayPS(e, state, ps.rounds || []);
             if (!state) continue;
           }
           if (!results.has(counter)) {
-            if (results.size >= 500) throw Error("匹配超过 500 个次数，请多填几个候选词条或缩小次数范围。");
+            if (results.size >= 500) { truncated = true; return; }
             results.set(counter, {
               counter: state.counter,
               original_counter: counter,
@@ -285,14 +397,25 @@
             });
           }
           const result = results.get(counter);
+          const token = counter + ":" + key;
+          if (!split && hits.has(token)) {
+            result.ambiguous = true;
+            if (result.first === token && changes < hits.get(token)) result.state = state.to_dict(e);
+            hits.set(token, Math.min(changes, hits.get(token)));
+            continue;
+          }
+          hits.set(token, changes);
+          if (!result.variants) result.first = token;
           result.sums.add(key);
           result.variants++;
-          result.ambiguous = result.ambiguous || result.variants > 1 || collisions.get(key) <= counter;
+          result.ambiguous ||= result.variants > 1;
         }
       }
+      visit(0, 0, 0, 0);
     }
+    if (truncated && !ps) throw Error("达到搜索预算，请补充数值或缩小最大洗练次数。");
     const matches = [...results.values()].sort((a, b) => a.original_counter - b.original_counter).map(({
-      sums,
+      sums, first,
       ...r
     }) => ({
       ...r,
@@ -301,9 +424,10 @@
     return {
       matches,
       combos,
+      ...(ps ? {truncated} : {}),
       counters_checked: limit + 1,
       elapsed_ms: elapsed(start)
     };
   }
-  Nioh3.inferCounter = inferCounter;
+  Object.assign(Nioh3, {inferCounter, parseRows});
 })();

@@ -14,7 +14,7 @@ def export(gd):
     ids = {0, 1, *gd.scroll_effect_ids, *gd.grace_effect_ids}
     fields = ("id row_index group_key category flags mode_word rarity_mults ng_mults "
               "selector scroll_weights name is_star is_grace is_special conflict_lo "
-              "conflict_hi color_grade").split()
+              "conflict_hi color_grade value_format").split()
     effects = [dict({k: getattr(e, k) for k in fields}, raw_row=list(e.raw_row[6:38]))
                for e in gd.effects_in_order if e.id in ids]
     checks = gd.table_checks

@@ -5,6 +5,37 @@ require("./web/data/scroll_data.js");
 for (const script of ["scroll_sim","planner","counter_infer","ps_calibration","local_api"])
   require("./web/js/" + script);
 const e = new Nioh3.ScrollEngine();
+let workerRequest;
+async function checkWorker(body) {
+  // Run the actual classic worker entry point with the browser messaging
+  // primitives adapted to a Node worker thread.
+  const {Worker} = require("node:worker_threads");
+  const {once} = require("node:events");
+  const worker = new Worker(`
+    const {parentPort,workerData} = require("node:worker_threads");
+    const fs = require("node:fs"), vm = require("node:vm"), path = require("node:path");
+    globalThis.onmessage = null;
+    globalThis.postMessage = data => parentPort.postMessage(data);
+    globalThis.importScripts = (...scripts) => {
+      for (const file of scripts)
+        vm.runInThisContext(fs.readFileSync(path.join(workerData,file),"utf8"),{filename:file});
+    };
+    importScripts("worker.js");
+    parentPort.on("message",data => onmessage({data}));
+  `,{eval:true,workerData:require("node:path").join(__dirname,"web/js")});
+  try {
+    const path = "/api/ps_calibrate";
+    worker.postMessage({id:1,path,body:{...body,max_counter:-1}});
+    assert.match((await once(worker,"message"))[0].error,/最大洗练次数/);
+    worker.postMessage({id:2,path,body});
+    const [reply] = await once(worker,"message");
+    assert.equal(reply.id,2);
+    assert.deepEqual(reply.result.matches.map(m=>m.counter),[5]);
+    assert.deepEqual(reply.result.matches,(await Nioh3.request(path,body)).matches);
+  } finally {
+    await worker.terminate();
+  }
+}
 const base = (seed, grade, master = "auto") =>
   e.finalize_first_clear(e.stage_generate(0xd523, seed, grade, 200, 2, true, master));
 const offers = s => e.predict_round(s).rerolls;
@@ -21,18 +52,55 @@ function run(s, first, rounds, extra = {}) {
   return Nioh3.calibrate(e, {base_state:s.to_dict(e), rows:rows(first), rounds, max_counter:25, ...extra});
 }
 const skip = s => e.predict_round_fast(s)[4][0][1];
+// SAVEDATA02 #13: replace slots 5 and 4, then skip the successful clear.
+let scroll = e.finalize_first_clear(e.stage_generate(0xd523, 0x147cca62, 4, 186, 2, false, "yes"));
+const pair = x => [x.effect_id, x.roll];
+assert.equal(scroll.slots.length, 6);
+assert.deepEqual(scroll.slots.slice(-2).map(pair), [[0x47d2, 96], [1, 0]]);
+for (const [choice, draw, threshold] of [[4,7210,1999], [3,5271,2999], [null,2394,3999]]) {
+  const pred = e.predict_round(scroll);
+  assert.ok(!pred.painting.eligible && !pred.painting.success);
+  if (choice === null) assert.deepEqual(pred.rerolls.map(pair),
+    [[0x5a80,91], [0xac3c,86], [0xa031,92], [0x3f41,95]]);
+  const branch = pred.branches.find(b => b.choice === choice);
+  const ft = branch.finishing_touches_result;
+  assert.deepEqual([ft.draw, ft.threshold, ft.success], [draw, threshold, choice === null]);
+  scroll = Nioh3.ScrollState.from_dict(branch.next_state);
+  assert.ok(!branch.next_state.painting_done && scroll.pity === 0);
+  if (choice !== null) {
+    assert.deepEqual(pair(scroll.slots[choice]), choice === 4 ? [0xcb25,89] : [0xd40a,86]);
+    assert.deepEqual(pair(scroll.slots.at(-1)), [1, choice === 4 ? 1 : 2]);
+  }
+}
+assert.ok(scroll.to_dict(e).finishing_done && scroll.slots.at(-1).is_grace && scroll.rarity === 5);
+assert.ok(e.predict_round(scroll).painting.eligible && skip(scroll).to_dict(e).painting_done);
+
 const seed = 1070826639;
 const fresh = base(seed, 4);
-const failed = e.apply_finishing_touches(skip(fresh))[0];
-const upgraded = e.apply_finishing_touches(skip(failed))[0];
+const failed = skip(fresh);
+const upgraded = skip(failed);
+assert.equal(failed.slots.at(-1).roll, 1);
+assert.equal(upgraded.rarity, 5);
+assert.ok(upgraded.slots.at(-1).is_grace);
+for (const s of [failed, upgraded]) {
+  assert.equal(s.pity, 0);
+  assert.equal(s.slots.length, 6);
+  assert.ok(!s.to_dict(e).painting_done);
+}
 const painted = skip(upgraded);
 assert.deepEqual(painted.slots.map(x => x.effect_id), [46611,35802,64974,40610,52762,42813,20120]);
+assert.equal(painted.slots[5].roll, 95);
 const history = [
   {finish:"failure", names:names(failed)},
   {finish:"success", names:names(upgraded)},
   {painting:e.effects[42813].name, names:names(painted)},
   {names:names(skip(painted))}
 ];
+const inferred = [{names:names(failed)}, {finish:"none", names:names(upgraded)}, history[2]];
+assert.deepEqual(run(fresh, fresh, inferred).matches[0].state.slots, painted.to_dict(e).slots);
+assert.throws(() => run(fresh, fresh, [{...history[0], painting:"体力"}]), /不能添画/);
+assert.throws(() => run(fresh, fresh, [history[0], {...history[1], painting:"体力"}]), /不能添画/);
+assert.equal(run(fresh, fresh, [history[0], {...history[1], finish:"failure"}]).matches.length, 0);
 const restored = run(fresh, fresh, history).matches;
 assert.equal(restored.length, 1);
 assert.equal(restored[0].original_counter, 0);
@@ -93,4 +161,196 @@ for (const item of [54563, 56706, 58884, 20845, 7810]) {
     }
   }
 }
-console.log("PS calibration checks passed");
+// Flexible 7-slot PS UI rows: slot 1 fixed, slots 2..7 freely entered
+// (including Grace / Unfinished Masterpiece and trailing blanks).
+function flexRows(s) {
+  const choices = offers(s);
+  const out = s.to_dict(e).slots.map((x, i) => ({
+    fixed: i === 0,
+    effect_name: i === 0 ? "" : x.name,
+    cand_name: x.rerollable ? (choices.find(c => c.slot === i)?.name || "") : "",
+    retry_same: false
+  }));
+  while (out.length < 7) out.push({effect_name: "", cand_name: "", retry_same: false});
+  return out;
+}
+
+// Actual zh-CN templates, including duplicate values across colors and rolls.
+{
+  const options = name => e.valueOptions(name,5,186);
+  const parse = Nioh3.parseValue;
+  assert.equal(e.gd.effects_in_order.filter(x => x.is_grace).length,36);
+  assert.deepEqual(new Set(e._scroll_rows.map(x => x.value_format)),
+    new Set(["percent_plus","percent_minus","integer_plus","integer","special"]));
+  for (const [name,input,raw,display] of [
+    ["速攻击伤害","＋１４．６％",146,"+14.6%"], ["冲刺精力消耗降低","－１０．１％",101,"-10.1%"],
+    ["体力","379",379,"+379"], ["幸运","+49",49,"+49"]
+  ]) {
+    const opts = options(name), hits = parse(input,opts);
+    assert.ok(hits.length);
+    assert.ok(hits.every(o => o.raw_value === raw && o.display_value === display));
+    assert.deepEqual(parse(String(raw),opts),hits);
+    assert.deepEqual(parse(display.replace(/[+%−-]/g,""),opts),hits);
+  }
+  assert.equal(parse("绿 +49",options("幸运"))[0].candidates.length,10);
+  assert.equal(parse("黄 +49",options("幸运")).length,0);
+  assert.equal(parse("+10.1%",options("冲刺精力消耗降低")).length,0);
+  const overlap = options("九十九化身持续时间延长");
+  assert.deepEqual(parse("6.9%",overlap).map(o=>o.color_grade),[2,4]);
+  assert.deepEqual(parse("6.9",overlap,4).map(o=>o.color_grade),[4]);
+  assert.ok(options("精髓并存（共通）").every(o=>o.display_value === ""));
+  assert.equal(parse("0",options("精髓并存（共通）")).length,0);
+  assert.equal(Nioh3.formatValue("integer",20),"20");
+}
+
+// Force a different roll behind an unchanged name. Reverse search must
+// progressively release just that slot, including in manual mode with evidence.
+{
+  const slots = legacy.slots.slice();
+  slots[2] = e._make_slot(slots[2].effect_id,100,5,200,2);
+  const target = legacy.with({slots,counter:6}), input = flexRows(target);
+  const search = (mode,rows=input) => run(legacy,target,[],{
+    rows, origin:"seed", max_counter:6, same_mode:mode
+  });
+  assert.equal(search("manual").matches.length,0);
+  const auto = search("auto");
+  assert.equal(auto.searched_layer,1);
+  assert.equal(auto.confirmed_unique,false);
+  assert.deepEqual(auto.matches.map(m=>m.counter),[6]);
+  for (const field of [{retry_same:true},{value:slots[2].value}]) {
+    const result = search("manual",input.map((x,i)=>i===2 ? {...x,...field} : x));
+    assert.deepEqual(result.matches.map(m=>m.counter),[6]);
+  }
+  const blue = e.valueOptions("不消耗使役符",5,200).find(o=>o.color_grade===2);
+  slots[2] = e._make_slot(blue.candidates[0].effect_id,95,5,200,2);
+  const changedColor = flexRows(legacy.with({slots,counter:6}));
+  changedColor[2].color_grade = 2;
+  assert.deepEqual(search("manual",changedColor).matches.map(m=>m.counter),[6]);
+  const transfer = run(r5,transferred,observed,{origin:"transfer",fixed_value:"+9999"});
+  assert.equal(transfer.matches[0].counter,8);
+  assert.ok(transfer.warnings.some(w=>w.includes("合轴固定数值")));
+  assert.equal(transfer.confirmed_unique,false);
+}
+
+// Real SAVEDATA02 #13 (seed 343722594, R4 masterpiece -> R5, painted, 7 slots, c=5).
+{
+  const baseR5 = e.finalize_first_clear(e.stage_generate(0xd523, 343722594, 5, 186, 2, false, "auto"));
+  const rows13 = [
+    {fixed: true, effect_name: "", retry_same: false},
+    {effect_name: "通往欲界的指引", cand_name: "通往修罗道的指引", retry_same: false},
+    {effect_name: "速攻击伤害", cand_name: "咒之深奥", retry_same: false},
+    {effect_name: "冲刺精力消耗降低", cand_name: "属性攻击伤害降低", retry_same: false},
+    {effect_name: "精髓并存（共通）", cand_name: "武技精力消耗降低", retry_same: false},
+    {effect_name: "幸运", cand_name: "近距离攻击精力伤害", retry_same: false},
+    {effect_name: "天钿女的恩宠", cand_name: "", retry_same: false}
+  ];
+  const request = {base_state:baseR5.to_dict(e),rows:rows13,flexible:true,rounds:[],
+    max_counter:5, origin:"auto", same_mode:"all"};
+  workerRequest = request;
+  const finish = Nioh3.psOrigins(e,request.base_state).find(p=>p.id==="finish");
+  const reverse = Nioh3.inferCounter(e,finish.base,rows13,5,null,
+    {origin:"finish",flexible:true,mode:"all",rounds:[]});
+  assert.ok(reverse.combos > 1000000 && !reverse.truncated);
+  assert.deepEqual(reverse.matches.map(m=>[m.counter,m.ambiguous]),[[5,false]]);
+  const valued = rows13.map((r,i) => ({...r,...({
+    2:{value:"+14.6%",color_grade:4}, 3:{value:"-10.1%"}, 5:{value:"绿 +49"}
+  }[i])}));
+  for (const body of [request,{...request,rows:valued},{...request,fixed_value:"+379"}]) {
+    const result = Nioh3.calibrate(e,body);
+    assert.equal(result.confirmed_unique,true);
+    assert.deepEqual(result.matches.map(x=>[x.origin,x.counter,x.method]),[["finish",5,"forward"]]);
+    assert.deepEqual(result.matches[0].history,[4,3,null,3,5]);
+  }
+  assert.deepEqual(Nioh3.calibrate(e,{...request,max_counter:4}).matches,[]);
+  assert.throws(()=>Nioh3.calibrate(e,{...request,origin:"seed",fixed_value:"+379"}),/固定数值/);
+  const parsed = Nioh3.parseRows(e,Nioh3.psOrigins(e,request.base_state)[0].base,valued,"finish",true,"all");
+  assert.equal(parsed.options[5].flat().length,10);
+  const badColor = valued.map((r,i)=>i===2 ? {...r,color_grade:0} : r);
+  assert.throws(()=>Nioh3.calibrate(e,{...request,rows:badColor,origin:"finish"}),/槽位 3/);
+  const large = Nioh3.calibrate(e,{...request,origin:"finish",max_counter:100});
+  assert.ok(large.truncated && !large.confirmed_unique);
+  assert.ok(large.warnings.some(w=>/优先补充槽位 [2-6]/.test(w)));
+  const res = Nioh3.calibrate(e, {
+    base_state: baseR5.to_dict(e), rows: rows13, flexible: true, rounds: [], max_counter: 100, origin: "auto"
+  });
+  assert.equal(res.matches.length, 1);
+  assert.equal(res.matches[0].origin, "finish");
+  assert.equal(res.matches[0].counter, 5);
+  assert.equal(res.matches[0].state.slots.length, 7);
+  assert.ok(res.matches[0].state.painting_done && res.matches[0].state.finishing_done);
+  assert.deepEqual(res.matches[0].state.slots.map(x => x.roll), [94, 95, 95, 96, 91, 97, 0]);
+  // Multi-round check after skipping once from counter 5 -> 6.
+  const state5 = Nioh3.ScrollState.from_dict(res.matches[0].state);
+  const state6 = skip(state5);
+  const continued = Nioh3.calibrate(e,{...request,rounds:[{names:names(state6)}]});
+  assert.deepEqual(continued.matches.map(m=>[m.original_counter,m.counter]),[[5,6]]);
+  const res2 = Nioh3.calibrate(e, {
+    base_state: baseR5.to_dict(e), rows: rows13, flexible: true,
+    rounds: [{names: names(state6)}], max_counter: 100, origin: "auto"
+  });
+  assert.equal(res2.matches.length, 1);
+  assert.equal(res2.matches[0].original_counter, 5);
+  assert.equal(res2.matches[0].counter, 6);
+  // Custom Grace entered in slot 7 still calibrates with a warning and preserves the Grace.
+  const customGraceRows = rows13.map((r, i) => i === 6 ? {...r, effect_name: "稻荷神的恩宠"} : r);
+  const resCustom = Nioh3.calibrate(e, {
+    base_state: baseR5.to_dict(e), rows: customGraceRows, flexible: true, rounds: [], max_counter: 20, origin: "finish"
+  });
+  assert.equal(resCustom.matches.length, 1);
+  assert.equal(resCustom.matches[0].counter, 5);
+  assert.equal(resCustom.matches[0].state.slots[6].name, "稻荷神的恩宠");
+  assert.ok(resCustom.warnings.some(w => w.includes("稻荷神的恩宠")));
+  // Loading R4 masterpiece for a 7-slot R5 scroll gives an actionable error.
+  const baseR4mp = e.finalize_first_clear(e.stage_generate(0xd523, 343722594, 4, 186, 2, false, "auto"));
+  assert.throws(() => Nioh3.calibrate(e, {
+    base_state: baseR4mp.to_dict(e), rows: rows13, flexible: true, rounds: [], max_counter: 20, origin: "auto"
+  }), /R5 神宝/);
+}
+
+// 5-slot (R4 unpainted) & 6-slot (R4 painted, R5 unpainted, R4 masterpiece) with trailing blanks.
+{
+  const r3 = base(42,3,"no");
+  assert.equal(r3.slots.length,4);
+  assert.equal(run(r3,r3,[],{rows:flexRows(r3),max_counter:0}).matches[0].counter,0);
+  const r4plain = base(332968808, 4, "no").with({counter: 2});
+  assert.equal(r4plain.slots.length, 5);
+  const m5 = Nioh3.calibrate(e, {
+    base_state: base(332968808, 4, "no").to_dict(e), rows: flexRows(r4plain), flexible: true, rounds: [], max_counter: 10
+  }).matches;
+  assert.ok(m5.some(m => m.counter === 2 && m.state.slots.length === 5 && !m.state.painting_done));
+
+  const r4painted = skip(r4plain.with({pity: 100}));
+  assert.equal(r4painted.slots.length, 6);
+  const m6 = Nioh3.calibrate(e, {
+    base_state: base(332968808, 4, "no").to_dict(e), rows: flexRows(r4painted), flexible: true, rounds: [], max_counter: 10
+  }).matches;
+  assert.ok(m6.some(m => m.counter === 3 && m.state.slots.length === 6 && m.state.painting_done));
+
+  // R5 unpainted (6 slots, slot 7 left blank).
+  const r5unpainted = base(343722594, 5);
+  const mR5_6 = Nioh3.calibrate(e, {
+    base_state: r5unpainted.to_dict(e), rows: flexRows(r5unpainted), flexible: true, rounds: [], max_counter: 5, origin: "seed"
+  }).matches;
+  assert.equal(mR5_6[0].counter, 0);
+  assert.equal(mR5_6[0].state.slots.length, 6);
+  assert.ok(!mR5_6[0].state.painting_done);
+
+  // R4 masterpiece (6 slots with 未完成的杰作, slot 7 left blank).
+  const mR4mp = Nioh3.calibrate(e, {
+    base_state: fresh.to_dict(e), rows: flexRows(fresh), flexible: true, rounds: history, max_counter: 10
+  }).matches;
+  assert.equal(mR4mp.length, 1);
+  assert.equal(mR4mp[0].counter, 4);
+  assert.equal(mR4mp[0].state.slots.length, 7);
+
+  // Middle blank row is rejected.
+  const gapped = flexRows(r4plain);
+  gapped[5] = gapped[4];
+  gapped[4] = {effect_name: "", cand_name: "", retry_same: false};
+  assert.throws(() => Nioh3.calibrate(e, {
+    base_state: base(332968808, 4, "no").to_dict(e), rows: gapped, flexible: true, rounds: [], max_counter: 5
+  }), /槽位 5 当前词条不能为空/);
+}
+
+checkWorker(workerRequest).then(() => console.log("PS calibration and worker checks passed"))
+  .catch(error => { console.error(error); process.exitCode = 1; });

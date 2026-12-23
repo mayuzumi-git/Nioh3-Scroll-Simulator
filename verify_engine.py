@@ -121,6 +121,38 @@ def test_real_captured_fixtures(engine: ScrollEngine):
     print(f"    PC 2.02 expected candidates:       {[(hex(a), b, c) for a, b, c in expected_202]}")
 
 
+def test_masterpiece(engine):
+    state = engine.finalize_first_clear(engine.stage_generate(
+        0xD523, 0x147CCA62, 4, 186, 2, False, masterpiece="yes"))
+    assert len(state.slots) == 6 and state.slots[-1].is_placeholder and state.slots[-1].roll == 0
+    assert (state.slots[4].effect_id, state.slots[4].roll) == (0x47D2, 96)
+    for counter, (choice, draw, threshold) in enumerate(((4, 7210, 1999), (3, 5271, 2999), (None, 2394, 3999))):
+        pred = engine.predict_round(state)
+        assert not pred["painting"]["eligible"] and not pred["painting"]["success"]
+        assert pred["painting"]["next_pity"] == 0
+        if counter == 2:
+            assert [(x["slot"], x["effect_id"], x["roll"]) for x in pred["rerolls"]] == [
+                (1, 0x5A80, 91), (2, 0xAC3C, 86), (3, 0xA031, 92), (4, 0x3F41, 95)]
+        for (idx, fast, added), branch in zip(engine.predict_round_fast(state)[-1], pred["branches"], strict=True):
+            ft = branch["finishing_touches_result"]
+            assert (ft["draw"], ft["threshold"], ft["success"]) == (draw, threshold, counter == 2)
+            assert idx == branch["choice"] and fast.to_dict(engine) == branch["next_state"]
+            assert added is None and fast.pity == 0 and not branch["next_state"]["painting_done"]
+        after = next(b["next_state"] for b in pred["branches"] if b["choice"] == choice)
+        state = ScrollState.from_dict(after)
+        assert state.counter == counter + 1
+        if choice is not None:
+            assert state.slots[-1].is_placeholder and state.slots[-1].roll == counter + 1
+            assert (state.slots[choice].effect_id, state.slots[choice].roll) == [(0xCB25, 89), (0xD40A, 86)][counter]
+    assert after["finishing_done"] and state.rarity == 5 and state.slots[-1].is_grace
+    assert [(x.effect_id, x.roll) for x in state.slots] == [
+        (42813, 94), (49694, 95), (6759, 95), (54282, 95), (52005, 91), (20452, 0)]
+    pred = engine.predict_round(state)
+    assert pred["painting"]["eligible"] and pred["branches"][0]["next_state"]["painting_done"]
+    assert pred["branches"][0]["finishing_touches_result"] is None
+    print("[16] 343722594 passed: CB25@89, D40A@86, pity 1/2, R5 on clear 3, painting on clear 4")
+
+
 def test_scanner_and_planner(engine: ScrollEngine):
     catalog = build_effect_catalog(engine)
     by_name = {c["name"]: c for c in catalog}
@@ -378,6 +410,10 @@ def test_inference(engine):
             for _ in range(rng.randint(0, 10)):
                 branch = rng.choice(engine.predict_round(state)["branches"])
                 state = ScrollState.from_dict(branch["next_state"])
+                # Match PS origins: advance the untouched template through the
+                # same finishing tickets, never copy the player's replacements.
+                if engine.finishing_eligible(base):
+                    base, _ = engine.apply_finishing_touches(base)
             rows = observed_rows(engine, base, state)
             result = infer_counter(engine, base, rows, 12)
             found = {m["counter"]: m for m in result["matches"]}
@@ -509,6 +545,7 @@ def main():
     test_inference(engine)
     test_value_tiers(engine, catalog)
     test_maximize_and_painting(engine, catalog)
+    test_masterpiece(engine)
     print("\nALL VERIFICATION CHECKS PASSED!")
 
 

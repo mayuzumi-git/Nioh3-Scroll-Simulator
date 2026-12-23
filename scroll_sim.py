@@ -10,7 +10,7 @@ Faithfully mirrors:
 from __future__ import annotations
 
 import struct
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from archive_loader import EffectInfo, GameData
@@ -916,8 +916,13 @@ class ScrollEngine:
             # Temporary R5 fill replays non-reveal offers for exclusions only.
             tmp = ScrollState(**{**state.__dict__, "slots": tuple(slots), "rarity": 5})
             prior = [s.group_key for _, s in self._alternatives(tmp, 0, False, reveal=False)]
-            slots.append(self.replace_slot(tmp, n, 0, prior, False))
+            added = self.replace_slot(tmp, n, 0, prior, False)
+            at = next((j for j, s in enumerate(slots) if s.is_placeholder), n)
+            slots.insert(at, added)
         return ScrollState(**{**state.__dict__, "slots": tuple(slots)})
+
+    def finishing_eligible(self, state: ScrollState) -> bool:
+        return not (state.flags & (1 << 28)) and any(s.is_placeholder for s in state.slots)
 
     def painting_eligible(self, state: ScrollState) -> bool:
         n = len(state.slots)
@@ -960,6 +965,16 @@ class ScrollEngine:
         draw = rng.index(10000)
         return {"draw": draw, "threshold": threshold, "state": rng.state}
 
+    def finishing_blocked(self, state: ScrollState) -> bool:
+        # Early journeys have no R5 Grace lottery. Keep current offers visible
+        # but never fabricate the state after a successful ticket.
+        if state.rarity != 4 or state.revision <= 1 or playthrough_for_item(state.item_id) > 2:
+            return False
+        pity = next(s.roll for s in state.slots if s.is_placeholder)
+        ticket = self.finishing_touches_ticket(state.seed, pity)
+        return ticket["draw"] < ticket["threshold"] and not self.grace_pool(
+            state.item_id, 5, grace_mask(state.item_id, state.seed))
+
     def apply_finishing_touches(self, state: ScrollState) -> Tuple[ScrollState, Dict[str, object]]:
         """Simulate 画龙点睛 (0x24FF100 -> 0x2504E44 -> 0x240D640 -> 0x250008C)."""
         id1_idx = next((i for i, s in enumerate(state.slots) if s.effect_id == 1), None)
@@ -987,6 +1002,8 @@ class ScrollEngine:
         new_grade = min(state.rarity + 1, max_grade)
         mask = grace_mask(state.item_id, state.seed)
         gpool = self.grace_pool(state.item_id, new_grade, mask)
+        if not gpool:
+            raise ValueError(f"缺少 R{new_grade} 恩宠数据，无法推算点睛后的状态。")
         grng = Stream(state.seed & DISPLAY_MASK)
         grace_id = draw_weighted(gpool, grng)
         geff = self.gd.effects_by_id[grace_id]
@@ -1042,7 +1059,8 @@ class ScrollEngine:
         Each branch is (choice_slot_or_None, next_state, painting_added_slot_or_None).
         """
         choices = self._alternatives(state, state.counter, False)
-        eligible = self.painting_eligible(state)
+        has_ft = self.finishing_eligible(state)
+        eligible = not has_ft and self.painting_eligible(state)
         ticket = self.painting_ticket(state.seed, state.pity) if eligible else {"draw": 0, "threshold": 0}
         paint_ok = eligible and (ticket["draw"] < ticket["threshold"])
         next_counter = (state.counter + 1) & 0xFFFF
@@ -1052,6 +1070,9 @@ class ScrollEngine:
         choice_map: List[Tuple[Optional[int], Optional[SlotState]]] = [(None, None)] + [
             (i, cand) for i, cand in choices
         ]
+
+        if has_ft and self.finishing_blocked(state):
+            return choices, False, 0, 0, []
 
         for choice_idx, replacement in choice_map:
             after_slots = list(state.slots)
@@ -1072,13 +1093,17 @@ class ScrollEngine:
                 calamity_extra=state.calamity_extra,
                 terrain=state.terrain,
             )
+            if has_ft:
+                next_state, _ = self.apply_finishing_touches(tmp)
+                branches.append((choice_idx, next_state, None))
+                continue
             added: Optional[SlotState] = None
             new_flags = state.flags
             new_pity = state.pity
             if paint_ok:
                 n = len(after_slots)
                 added = self.replace_slot(tmp, n, next_counter, [], False)
-                at = next((j for j, s in enumerate(after_slots) if s.is_grace), n)
+                at = next((j for j, s in enumerate(after_slots) if s.is_grace or s.is_placeholder), n)
                 after_slots.insert(at, added)
                 new_flags |= 1 << 29
                 added = SlotState(
@@ -1109,30 +1134,26 @@ class ScrollEngine:
 
     def predict_round(self, state: ScrollState, preservation_threshold: int = 0) -> Dict[str, object]:
         choices = self._alternatives(state, state.counter, False)
-        eligible = self.painting_eligible(state)
+        has_ft = self.finishing_eligible(state)
+        eligible = not has_ft and self.painting_eligible(state)
         ticket = self.painting_ticket(state.seed, state.pity)
         paint_ok = eligible and (ticket["draw"] < ticket["threshold"])
         preserved = preserve_attempt(state.seed, state.counter, preservation_threshold)
         next_counter = (state.counter + 1) & 0xFFFF
         next_attempts = state.attempts if preserved else max(state.attempts - 1, 0)
 
-        id1_idx = next((i for i, s in enumerate(state.slots) if s.effect_id == 1), None)
         ft_info: Dict[str, object] = {"eligible": False}
-        if id1_idx is not None and (state.flags & (1 << 28)) == 0:
-            ft_pity = state.slots[id1_idx].roll
-            ft_t = self.finishing_touches_ticket(state.seed, ft_pity)
-            ft_info = {
-                "eligible": True,
-                "pity": ft_pity,
-                "draw": ft_t["draw"],
-                "threshold": ft_t["threshold"],
-                "success": ft_t["draw"] < ft_t["threshold"],
-            }
-
         branches_out: List[Dict[str, object]] = []
         choice_list: List[Tuple[Optional[int], Optional[SlotState]]] = [(None, None)] + [
             (i, cand) for i, cand in choices
         ]
+
+        if has_ft and self.finishing_blocked(state):
+            pity = next(s.roll for s in state.slots if s.is_placeholder)
+            ft = self.finishing_touches_ticket(state.seed, pity)
+            ft_info = dict(eligible=True, success=True, pity=pity, draw=ft["draw"],
+                           threshold=ft["threshold"], error="缺少 R5 恩宠数据，无法推算点睛后的状态。")
+            choice_list = []
 
         for choice_idx, replacement in choice_list:
             after_slots = list(state.slots)
@@ -1159,33 +1180,28 @@ class ScrollEngine:
             if paint_ok:
                 n = len(after_slots)
                 added = self.replace_slot(tmp, n, next_counter, [], False)
-                at = next((j for j, s in enumerate(after_slots) if s.is_grace), n)
+                at = next((j for j, s in enumerate(after_slots) if s.is_grace or s.is_placeholder), n)
                 after_slots.insert(at, added)
                 new_flags |= 1 << 29
                 added_dict = added.to_dict(at, self)
             elif eligible:
                 new_pity = min(state.pity + 1, 255)
 
-            next_state = ScrollState(
-                item_id=state.item_id,
-                seed=state.seed,
-                rarity=state.rarity,
-                level=state.level,
-                revision=state.revision,
-                mode=state.mode,
-                counter=next_counter,
-                pity=new_pity,
-                attempts=next_attempts,
-                flags=new_flags,
-                slots=tuple(after_slots),
-                calamity_extra=state.calamity_extra,
-                terrain=state.terrain,
-            )
+            next_state = tmp
+            if eligible:
+                next_state = replace(tmp, pity=new_pity, flags=new_flags, slots=tuple(after_slots))
+            ft_result = None
+            if has_ft:
+                next_state, ft_result = self.apply_finishing_touches(tmp)
+                if choice_idx is None:
+                    ft_info = {k: ft_result[k] for k in ("eligible", "success", "draw", "threshold")}
+                    ft_info["pity"] = next(s.roll for s in state.slots if s.is_placeholder)
             branches_out.append(
                 {
                     "choice": choice_idx,
                     "action_label": "不替换词条" if choice_idx is None else f"替换槽位 {choice_idx + 1}",
                     "painting_effect": added_dict,
+                    "finishing_touches_result": ft_result,
                     "next_state": next_state.to_dict(self),
                 }
             )

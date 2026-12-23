@@ -74,7 +74,8 @@
     const slots = s.slots.filter((x, i) => !x.is_locked && !user.has(i) && !x.is_placeholder && !x.is_grace && !(protect && grace(e, x)));
     const guides = slots.filter(x => x.is_special_slot).length,
       free = slots.length - guides,
-      future = Number(e.painting_eligible(s)),
+      upgraded = s.rarity === 4 && s.revision > 1 && e.finishing_eligible(s),
+      future = Number(e.painting_eligible(upgraded ? s.with({rarity: 5}) : s)),
       unmet = targets.filter(t => !match(t)),
       specialNeed = unmet.filter(t => t.effect_ids.some(id => e.effects[id]?.is_special)).length,
       need = unmet.length - specialNeed;
@@ -154,6 +155,7 @@
       if (frontier.length > limit) truncated = true;
       for (const node of frontier.slice(0, limit)) {
         const [choices,,,, branches] = e.predict_round_fast(node.state);
+        if (!branches.length) truncated = true;
         states_explored++;
         const path = choice => node.path.concat({
           round,
@@ -337,6 +339,10 @@
       for (const parent of beam) {
         const st = parent.state,
           [choices, success, draw, threshold, branches] = e.predict_round_fast(st);
+        if (!branches.length) {
+          validation.warnings.push("缺少 R5 恩宠数据，无法推算点睛后的状态。");
+          break;
+        }
         states_explored++;
         const matched = lockMatched && !optimize ? matchTargets(st.slots, targets, lower).found : new Map();
         for (const [choice, state, added] of branches) {

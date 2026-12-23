@@ -215,6 +215,7 @@ class EffectInfo:
     conflict_lo: int    # u32 @ group +84
     conflict_hi: int    # u32 @ group +88
     is_percent_hint: bool
+    value_format: str
 
     @property
     def color_grade(self) -> int:
@@ -246,7 +247,14 @@ class GameData:
     grace_effect_ids: List[int] = field(default_factory=list)
 
 
-CACHE_VERSION = 2
+CACHE_VERSION = 3
+VALUE_FORMATS = {
+    "+{}<dot>{}%": "percent_plus",
+    "-{}<dot>{}%": "percent_minus",
+    "+{}": "integer_plus",
+    "{}": "integer",
+    "": "special",
+}
 
 
 def _build_cache_key(archive_dir: Path) -> Tuple[Tuple[int, int], ...]:
@@ -388,6 +396,7 @@ def load_game_data(archive_dir: Optional[Path] = None, use_cache: bool = True) -
         conflict_hi = struct.unpack_from("<I", grow, 88)[0]
 
         raw_name = texts.get(struct.unpack_from("<I", grow, 44)[0], "")
+        template = texts.get(struct.unpack_from("<I", grow, 52)[0], "")
         argument = texts.get(struct.unpack_from("<I", grow, 56)[0], "")
         name = _format_effect_name(raw_name, argument)
         if not name:
@@ -421,6 +430,7 @@ def load_game_data(archive_dir: Optional[Path] = None, use_cache: bool = True) -
             conflict_lo=conflict_lo,
             conflict_hi=conflict_hi,
             is_percent_hint=_is_percent_name(name),
+            value_format=VALUE_FORMATS.get(template, "special"),
         )
         effects_in_order.append(info)
         effects_by_id[eid] = info

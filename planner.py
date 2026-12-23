@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
 from scroll_sim import ScrollEngine, ScrollState, SlotState, u32_at, value_level
@@ -144,7 +144,11 @@ def validate_targets(
     ]
     special_rerollable_now = sum(s.is_special_slot for s in free)
     normal_rerollable_now = len(free) - special_rerollable_now
-    future_painting = int(engine.painting_eligible(state))
+    # A completed R4 masterpiece can gain a normal slot on a later R5 clear.
+    future = state
+    if state.rarity == 4 and state.revision > 1 and engine.finishing_eligible(state):
+        future = replace(state, rarity=5)
+    future_painting = int(engine.painting_eligible(future))
     max_target_slots = normal_rerollable_now + future_painting
     unmet = [t for t in targets if _matching_locked(t) is None]
     special_need = sum(any(engine.gd.effects_by_id[eid].is_special for eid in t.effect_ids
@@ -329,6 +333,8 @@ def scan_reachable(
         for nid in frontier:
             _, _, _, _, cur_locked, st = nodes[nid]
             choices, paint_ok, _, _, branches = engine.predict_round_fast(st)
+            if not branches:
+                truncated = True
             states_explored += 1
 
             insert_at = (
@@ -621,6 +627,9 @@ def plan_reroll_sequence(
             st = nodes[nid][1]
             cur_locked = nodes[nid][9]
             choices, paint_ok, paint_draw, paint_thresh, branches = engine.predict_round_fast(st)
+            if not branches:
+                validation["warnings"].append("缺少 R5 恩宠数据，无法推算点睛后的状态。")
+                break
             states_explored += 1
 
             # Determine which slots already match targets (to optionally lock)

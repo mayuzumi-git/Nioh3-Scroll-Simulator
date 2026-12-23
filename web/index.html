@@ -384,9 +384,12 @@
   #inferModal { color: var(--text); width: min(920px, 96vw); }
   #inferModal::backdrop { background: rgba(0,0,0,.68); }
   #inferFields { padding: 0; margin: 0; border: 0; min-width: 0; }
-  .infer-line { display: grid; grid-template-columns: 26px repeat(2,minmax(0,1fr)); gap: 8px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--border); }
+  .infer-line { display: grid; grid-template-columns: 26px minmax(0,1fr) minmax(124px,.6fr) minmax(0,1fr); gap: 8px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--border); }
   .infer-line input { width: 100%; min-width: 0; }
   .infer-line input[aria-invalid=true], #inferModal input[aria-invalid=true] { border-color: var(--red); }
+  .infer-line .infer-same { grid-column: 2 / -1; font-size: 12px; }
+  .infer-line input[type=checkbox] { width: auto; }
+  .infer-fixed select { margin-left: 8px; width: auto; }
   .infer-fixed { grid-column: 2 / -1; font-size: 13px; color: var(--muted); }
   .infer-head, .infer-label { color: var(--muted); font-size: 12px; }
   .infer-label { display: none; }
@@ -400,7 +403,6 @@
   #inferNext section { padding: 10px 0; border-bottom: 1px solid var(--border); }
   #inferNext section:not(:last-child) .remove-round { display: none; }
   #inferNext h3 { margin: 0; }
-  #inferSourceNote { line-height: 1.6; margin: 8px 0; }
   #psPanel { margin-top: 12px; }
   .muted { color: var(--muted); font-size: 13px; line-height: 1.6; }
   #inferModal select, #inferModal label { min-width: 0; max-width: 100%; }
@@ -417,6 +419,11 @@
   #inferNames .active, #inferNames [role=option]:hover { background: var(--gold-dim); }
 
   .infer-line[data-index=""] .slot-num { color: var(--gold); background: var(--gold-dim); }
+  .infer-line.is-grace .slot-num { color: var(--purple); background: rgba(184,140,232,0.14); }
+  .infer-line.is-grace [name="effect_name"] { border-color: rgba(184,140,232,0.55); color: #d8beff; }
+  .infer-line.is-placeholder .slot-num { color: var(--gold); background: var(--gold-dim); }
+  .infer-line.is-placeholder [name="effect_name"] { border-color: rgba(217,176,102,0.55); color: var(--gold); }
+  .infer-line input:disabled { opacity: 0.55; cursor: not-allowed; }
   #inferAdvance { margin: 6px 0; }
   #inferModal :focus-visible, #inferOpen:focus-visible { outline: 2px solid var(--gold); outline-offset: 1px; }
   #inferModal button:active:not(:disabled), #inferOpen:active { box-shadow: inset 0 0 0 2px var(--gold); }
@@ -425,7 +432,7 @@
     .infer-head { display: none; }
     .infer-label { display: block; }
     .infer-line:not(.infer-head) { grid-template-columns: 24px minmax(0,1fr); gap: 5px; }
-    .infer-line .slot-num { grid-row: 1 / 3; }
+    .infer-line .slot-num { grid-row: 1 / 4; }
     .infer-fixed { grid-row: 1 / 3; }
   }
   @media (prefers-reduced-motion: reduce) { button { transition: none; } }
@@ -508,19 +515,18 @@
     <div id="psPanel" class="hidden">
       <div class="row-actions">
         <button class="primary" id="inferOpen" disabled onclick="openInference()">开始 PS 校准</button>
+        <span class="help-tip" tabindex="0" data-tip="按当前稀有度载入（R4 杰作已升至 R5 时请选 R5 神宝；R4 已有恩宠时选「无未完成的杰作」）。校准前仅显示种子预览，记录第一轮候选前请勿替换或跳过。">?</span>
         <span class="muted" id="psTip"></span>
       </div>
-      <div class="muted">按当前稀有度载入。R4 已有恩宠时选「无未完成的杰作」。已升阶的卷在校准时选择来源，校准前只显示种子预览。记录第一轮候选前，请勿替换或跳过。</div>
     </div>
     <div id="pcPanel" style="margin-top:10px;border-top:1px solid var(--border);padding-top:8px">
       <div class="row-actions" style="justify-content:space-between">
         <div class="row-actions">
           <b style="color:var(--gold);font-size:12px">存档读取</b>
-          <span class="help-tip" tabindex="0" data-tip="选择 PC 版 SAVEDATA.BIN，仅在浏览器本地读取。">?</span>
+          <span class="help-tip" tabindex="0" data-tip="选择 PC 版 SAVEDATA.BIN，仅在浏览器本地读取，不上传存档。">?</span>
         </div>
         <div class="row-actions">
           <button id="scanLocal" class="small primary hidden" onclick="scanLocalSaves()">扫描本机存档</button>
-          <span id="localReadHint" class="muted">浏览器本地读取，不上传存档</span>
           <label class="small" style="display:inline-flex;flex-direction:row;align-items:center;gap:6px;padding:4px 10px;border:1px solid var(--border);border-radius:6px;background:var(--panel-2);color:var(--text);cursor:pointer">
             选择文件
             <input id="saveFileInput" type="file" accept=".bin,.BIN" style="display:none" onchange="loadSaveFromFile(this)">
@@ -713,29 +719,31 @@
 
 <dialog id="inferModal" class="modal-dialog" aria-labelledby="inferTitle">
   <div class="modal-head">
-    <h2 id="inferTitle">PS5 · 连续校准 <span class="help-tip" tabindex="0" data-tip="按槽位填当前词条和本轮候选。至少填第一个可洗槽的候选。未添画时，最后一个可填槽左右留空，保底按 0 估算。">?</span></h2>
+    <h2 id="inferTitle">PS5 · 连续校准 <span class="help-tip" tabindex="0" data-tip="槽 1 固定，槽 2～7 均可自由填写当前词条（含恩宠与未完成的杰作）；4～6 条词条的绘卷请将末尾留空。数值与颜色均可选填，至少填第一个可洗槽的本轮候选。未添画时初始保底按 0 估算。">?</span></h2>
     <button class="small" type="button" onclick="$('inferModal').close()">关闭</button>
   </div>
   <div id="inferMeta" class="kv-strip"></div>
   <form id="inferForm" novalidate autocomplete="off">
     <fieldset id="inferFields">
       <div class="form-grid">
-        <label>绘卷来源<select id="inferOrigin"></select></label>
+        <label><span style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap">绘卷来源 <span id="inferOriginTip" class="help-tip" tabindex="0" data-tip="按所选来源核对初始状态与预期恩宠。">?</span></span><select id="inferOrigin"></select></label>
         <label>实机固定词条<select id="inferFixed"></select></label>
-        <label id="graceField">实机恩宠<select id="inferGrace"></select></label>
+        <label><span style="display:inline-flex;align-items:center;gap:4px;white-space:nowrap">同名词条处理 <span class="help-tip" tabindex="0" data-tip="自动判断：先按同名槽未洗过核对，必要时自动分层扩大搜索。手动指定单槽：只重算勾选的同名槽。全部重算：枚举全部同名槽可能分位。">?</span></span><select id="inferMode">
+          <option value="auto">自动判断（推荐）</option>
+          <option value="manual">手动指定单槽</option>
+          <option value="all">全部重算</option>
+        </select></label>
       </div>
-      <div class="muted" id="inferSourceNote"></div>
-      <div class="row-actions">
+      <div class="row-actions" style="margin-top:8px">
         <b>第 1 轮</b>
-        <button type="button" class="small" id="prefill">补全空白的初始词条</button>
-        <span class="muted">请按实机修改。未添画时，留空标有「添画」的一行。</span>
+        <span class="help-tip" tabindex="0" data-tip="按实机顺序从槽 2 依次填写当前词条（恩宠与未完成的杰作也可直接选择），4～6 条词条将末尾留空；数值和颜色选填，至少填写第一个可洗槽的本轮候选。">?</span>
+        <button type="button" class="small" id="prefill">补全初始词条</button>
       </div>
       <div class="infer-line infer-head" aria-hidden="true">
-        <span>槽</span><span>当前词条</span><span>本轮候选</span>
+        <span>槽</span><span>当前词条</span><span>数值 / 颜色</span><span>本轮候选</span>
       </div>
       <div id="inferRows"></div>
       <div id="inferNames" role="listbox" aria-label="词条名称" hidden></div>
-      <label class="infer-same"><input id="inferSame" type="checkbox">同名重算 <span class="help-tip" tabindex="0" data-tip="洗回过同名词条或不确定时勾选。">?</span></label>
       <div id="inferNext"></div>
       <div class="row-actions infer-actions">
         <label>最大洗练次数<input id="inferMax" inputmode="numeric" size="9" value="100"></label>
@@ -789,16 +797,21 @@ function positionHelp() {
   bubble.style.left = Math.max(8, Math.min(x, document.documentElement.clientWidth - bubble.offsetWidth - 8)) + "px";
   bubble.style.top = (y >= 8 ? y : r.bottom + 8) + "px";
 }
-for (const icon of document.querySelectorAll(".help-tip")) {
-  icon.setAttribute("aria-label", icon.dataset.tip);
-  icon.setAttribute("role", "button");
-  icon.onmouseenter = icon.onfocus = () => showHelp(icon);
-  icon.onmouseleave = icon.onblur = hideHelp;
-  icon.onclick = e => { e.preventDefault(); showHelp(icon); };
-  icon.onkeydown = e => {
-    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); showHelp(icon); }
-  };
+function bindHelpTips(root = document) {
+  for (const icon of root.querySelectorAll(".help-tip")) {
+    if (icon.dataset.tipBound) continue;
+    icon.dataset.tipBound = "1";
+    icon.setAttribute("aria-label", icon.dataset.tip);
+    icon.setAttribute("role", "button");
+    icon.onmouseenter = icon.onfocus = () => showHelp(icon);
+    icon.onmouseleave = icon.onblur = hideHelp;
+    icon.onclick = e => { e.preventDefault(); showHelp(icon); };
+    icon.onkeydown = e => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); showHelp(icon); }
+    };
+  }
 }
+bindHelpTips();
 document.addEventListener("keydown", e => {
   if (e.key === "Escape" && bubble.isConnected) {
     e.preventDefault();
@@ -875,7 +888,7 @@ function switchTab(name) {
 }
 
 function effectName(effect) {
-  const colors = ["白", "黄", "蓝", "紫", "绿", "橙"];
+  const colors = Nioh3.valueColors;
   const grade = effect.color_grade;
   if (!colors[grade]) return esc(effect.name);
   return `<span class="effect-${grade}" title="${colors[grade]}色词条">${esc(effect.name)}</span>`;
@@ -941,7 +954,6 @@ async function loadMeta() {
   try {
     META = await detectMode();
     $("scanLocal").classList.toggle("hidden", offline);
-    $("localReadHint").classList.toggle("hidden", !offline);
     const ok = META.exact_tables_match;
     $("planMaximize").disabled = !META.capabilities?.includes("maximize_values");
     const hasSlotLock = !$("planMaximize").disabled && Array.isArray(META.capabilities) && META.capabilities.includes("slot_lock") && META.capabilities.includes("value_tiers");
@@ -1059,6 +1071,11 @@ function renderSelectedTargets() {
   }).join("");
 }
 
+const GRACE_LIST = globalThis.NIOH3_SCROLL_DATA
+  ? NIOH3_SCROLL_DATA.effects_in_order.filter(x => x.is_grace).map(x => x.name) : [];
+const GRACE_NAMES = new Set(GRACE_LIST);
+const PLACEHOLDER_NAME = "未完成的杰作";
+
 let inferBase = null;
 let inferCanPaint = false;
 let inferDraft = null;
@@ -1095,17 +1112,29 @@ function highlightName(index) {
 function openNames(input, filter = "") {
   closeNames();
   const index = input.closest("[data-index]")?.dataset.index;
-  const initial = inferBase.slots[index];
-  const names = META.effect_catalog.filter(x => !!x.special === !!initial?.special_slot).map(x => x.name);
-  if (input.name === "effect_name" && initial && !names.includes(initial.name)) names.unshift(initial.name);
-  const choices = names.filter(name => name.includes(filter.trim()));
+  const isSpecial = index === "1" && !!inferBase.slots[1]?.special_slot;
+  const initial = index !== "" && index != null ? inferBase.slots[Number(index)] : null;
+  const names = META.effect_catalog.filter(x => !!x.special === isSpecial).map(x => x.name);
+  if (input.name === "effect_name") {
+    if (initial && !initial.grace && !initial.placeholder && !names.includes(initial.name)) names.unshift(initial.name);
+    const originGraces = [...new Set(paths.map(p => p.grace).filter(Boolean))];
+    for (const g of [...originGraces, ...GRACE_LIST]) {
+      if (!names.includes(g)) names.push(g);
+    }
+    if (!names.includes(PLACEHOLDER_NAME)) names.push(PLACEHOLDER_NAME);
+  }
+  const choices = input.name === "value" ? valueChoices(input, filter) :
+    names.filter(name => name.includes(filter.trim()));
   if (!choices.length || (filter && choices.length === 1 && choices[0] === filter)) return;
   nameList.dataset.filtered = filter ? "yes" : "no";
   nameInput = input;
+  nameList.setAttribute("aria-label", input.name === "value" ? "数值或颜色" : "词条名称");
   input.setAttribute("aria-expanded", "true");
-  nameList.innerHTML = choices.map((name, i) =>
-    `<div role="option" id="inferOption${i}" aria-selected="${name === input.value}">${esc(name)}</div>`
-  ).join("");
+  nameList.innerHTML = choices.map((name, i) => {
+    const tag = GRACE_NAMES.has(name) ? '<span class="badge badge-purple" style="margin-right:6px">恩宠</span>'
+      : name === PLACEHOLDER_NAME ? '<span class="badge badge-gray" style="margin-right:6px">杰作</span>' : "";
+    return `<div role="option" id="inferOption${i}" data-value="${esc(name)}" aria-selected="${name === input.value}">${tag}${esc(name)}</div>`;
+  }).join("");
   const rect = input.getBoundingClientRect();
   const below = innerHeight - rect.bottom;
   const up = below < 230 && rect.top > below;
@@ -1124,7 +1153,7 @@ function chooseName(option) {
   const input = nameInput;
   if (!input || !option) return;
   closeNames();
-  input.value = option.textContent;
+  input.value = option.dataset.value === "不限" ? "" : option.dataset.value ?? option.textContent;
   input.dispatchEvent(new Event("input", {bubbles:true}));
   closeNames();
   input.focus();
@@ -1189,41 +1218,173 @@ function refreshPlatform() {
   $("inferOpen").disabled = !psMode || !ready;
   $("inferOpen").textContent = ready && inferDraft === inferBase ? "继续 PS 校准" : "开始 PS 校准";
   $("psTip").textContent = ready ? `种子 ${loadedSeed} · R${inferBase.rarity} · 首通后`
-    : "请先选择「首通揭秘后」，再点载入。";
+    : "需先载入首通后";
 }
 $("seedConfig").addEventListener("input", () => {
   configDirty = true;
   refreshPlatform();
 });
+function enteredGraceFromRows() {
+  for (const row of [...$("inferRows").children].slice(1)) {
+    const v = row.querySelector('[name="effect_name"]')?.value.trim();
+    if (GRACE_NAMES.has(v)) return v;
+  }
+  return "";
+}
+function syncInferRowStates() {
+  let firstRequired = false;
+  [...$("inferRows").children].forEach((row, i) => {
+    if (i === 0) return;
+    const eff = row.querySelector('[name="effect_name"]');
+    const cand = row.querySelector('[name="cand_name"]');
+    if (!eff || !cand) return;
+    const v = eff.value.trim();
+    const isGrace = GRACE_NAMES.has(v);
+    const isPh = v === PLACEHOLDER_NAME;
+    row.classList.toggle("is-grace", isGrace);
+    row.classList.toggle("is-placeholder", isPh);
+    if (isGrace || isPh) {
+      cand.value = "";
+      cand.disabled = true;
+      cand.required = false;
+      cand.placeholder = isGrace ? "恩宠不可洗" : "杰作不可洗";
+    } else {
+      cand.disabled = false;
+      if (!firstRequired) {
+        firstRequired = true;
+        cand.required = true;
+        cand.placeholder = "必填本轮候选";
+      } else {
+        cand.required = false;
+        cand.placeholder = v ? "选填候选" : "选填候选（留空）";
+      }
+    }
+  });
+}
+const valueEngine = new Nioh3.ScrollEngine();
+function valueChoices(input, filter) {
+  const options = input.optionsList || [];
+  const query = filter.normalize("NFKC").replace(/−/g, "-").trim();
+  const choices = query ? [] : ["不限"];
+  for (const [grade, color] of Nioh3.valueColors.entries()) {
+    if (!options.some(o => o.color_grade === grade)) continue;
+    if (color.includes(query)) choices.push(color);
+    for (const o of options) {
+      if (o.color_grade !== grade || !o.display_value) continue;
+      const label = color + " " + o.display_value;
+      if (label.includes(query) || String(o.raw_value).includes(query) || Nioh3.parseValue(query,[o]).length)
+        choices.push(label);
+    }
+  }
+  return [...new Set(choices)];
+}
+
+function refreshValues(visible) {
+  const e = valueEngine, g = inferBase.rarity;
+  const fixed = $("inferFixedValue");
+  const values = [...new Set(visible.map(p => Nioh3.fixedOption(e,p).display_value).filter(Boolean))];
+  if (fixed.dataset.values !== values.join(",")) {
+    const old = fixed.value;
+    fixed.dataset.values = values.join(",");
+    fixed.replaceChildren(new Option("固定数值不限",""), ...values.map(v => new Option(v,v)));
+    fixed.value = values.includes(old) ? old : "";
+    fixed.hidden = !values.length;
+  }
+  let pos = 0;
+  for (const row of [...$("inferRows").children].slice(1)) {
+    const name = row.querySelector('[name="effect_name"]').value.trim();
+    const normal = !GRACE_NAMES.has(name) && name !== PLACEHOLDER_NAME;
+    if (normal) pos++;
+    const initial = visible.map(p => p.base.slots.filter(x => !x.is_grace && !x.is_placeholder)[pos]);
+    const retry = row.querySelector(".retry");
+    retry.hidden = $("inferMode").value !== "manual" || !normal ||
+      !initial.some(x => x && e.effects[x.effect_id].name === name);
+    const input = row.querySelector('[name="value"]');
+    const key = JSON.stringify([name, g, inferBase.level, pos, visible.map(p => p.id)]);
+    if (input.dataset.cache === key) continue;
+    input.dataset.cache = key;
+    retry.querySelector("input").checked = false;
+    const extra = visible.some((p,j) => p.id === "transfer" && pos <= 4 ||
+      p.id === "finish" && g === 4 && initial[j]) ? g-1 : null;
+    const special = initial.some(x => x?.is_special_slot);
+    const ids = new Set(initial.filter(Boolean).map(x => x.effect_id));
+    for (const p of visible) for (const reveal of [true,false])
+      for (const x of e.candidates(p.base,reveal,g,special ? [false,true] : null)) ids.add(x.id);
+    const opts = input.optionsList = normal && name ? e.valueOptions(name,g,inferBase.level,extra,special,ids) : [];
+    const numeric = opts.some(o => o.display_value);
+    input.disabled = !numeric && new Set(opts.map(o => o.color_grade)).size < 2;
+    input.closest("label").style.display = input.disabled ? "none" : "";
+    row.querySelector('[name="cand_name"]').closest("label").style.gridColumn = input.disabled ? "-2" : "";
+    input.placeholder = numeric ? "不限 / 输入数值" : "颜色不限";
+    if (input.disabled || !Nioh3.parseValue(input.value,opts).length) input.value = "";
+  }
+}
+
 function showOrigins() {
-  const choices = paths.filter(p =>
+  const baseChoices = paths.filter(p =>
     ($("inferOrigin").value === "auto" || p.id === $("inferOrigin").value) &&
-    (!$("inferFixed").value || p.fixed === $("inferFixed").value) &&
-    (!$("inferGrace").value || p.grace === $("inferGrace").value));
-  $("inferSourceNote").textContent = !choices.length ? "当前来源与固定词条或恩宠不一致。"
-    : choices.length === 1 ? choices[0].note : "会分别核对各条路径。固定词条和恩宠相同也可能有不同来源。合轴仅推测普通 R4 底卷。";
+    (!$("inferFixed").value || p.fixed === $("inferFixed").value));
+  const rowGrace = enteredGraceFromRows();
+  const graceMatched = rowGrace ? baseChoices.filter(p => p.grace === rowGrace) : [];
+  const choices = graceMatched.length ? graceMatched : baseChoices;
+  const expectedGraces = [...new Set(baseChoices.map(p => p.grace).filter(Boolean))];
+  let note;
+  if (!baseChoices.length) {
+    note = "当前来源与固定词条不一致。";
+  } else if (choices.length === 1) {
+    note = choices[0].note;
+  } else {
+    note = "会分别核对各条路径。固定词条相同也可能有不同来源。合轴仅推测普通 R4 底卷。";
+  }
+  if (baseChoices.length && expectedGraces.length) {
+    note += ` 预期恩宠：${expectedGraces.join(" / ")}。`;
+    if (rowGrace && !graceMatched.length) note += ` 当前填写的「${rowGrace}」与默认推算不同，将按实机恩宠核对。`;
+  }
+  const originTip = $("inferOriginTip");
+  if (originTip) {
+    originTip.dataset.tip = note;
+    originTip.setAttribute("aria-label", note);
+  }
   $("prefill").disabled = !choices.length || !!$("inferNext").childElementCount;
   const visible = choices.length ? choices : paths;
-  for (const row of $("inferRows").children) {
-    const fixed = row.querySelector(".infer-fixed");
-    if (!fixed) continue;
-    const i = Number(row.dataset.index);
-    if (inferBase.slots[i].placeholder) continue;
-    const grace = i !== 0;
-    fixed.textContent = (grace ? "恩宠 · " : "固定 · ") +
-      [...new Set(visible.map(p => grace ? p.grace : p.fixed))].join(" / ");
+  const fixedEl = $("inferRows").firstElementChild?.querySelector(".infer-fixed");
+  if (fixedEl) {
+    const fixedNames = [...new Set(visible.map(p => p.fixed))];
+    fixedEl.querySelector(".fixed-name").textContent = fixedNames.join(" / ");
+    refreshValues(visible);
   }
   $("prefill").onclick = () => {
     const e = new Nioh3.ScrollEngine();
-    for (const row of $("inferRows").children) {
-      const field = row.querySelector('[name="effect_name"]');
-      if (!field || field.value || row.dataset.index === "") continue;
-      const i = Number(row.dataset.index);
-      const names = choices.map(p => p.id === "transfer" && i === 4 ? "" : e.effects[p.base.slots[i].effect_id].name);
-      if (new Set(names).size === 1) field.value = names[0];
+    const rows = [...$("inferRows").children];
+    let hasGrace = rows.slice(1).some(r => GRACE_NAMES.has(r.querySelector('[name="effect_name"]')?.value.trim()));
+    let hasPh = rows.slice(1).some(r => r.querySelector('[name="effect_name"]')?.value.trim() === PLACEHOLDER_NAME);
+    const slotName = (p, i) => {
+      if (p.id === "transfer") {
+        if (i < 4) return e.effects[p.base.slots[i].effect_id].name;
+        if (i === 5) return e.effects[p.base.slots[4].effect_id].name;
+        return "";
+      }
+      const s = p.base.slots[i];
+      if (!s) return "";
+      return s.is_placeholder ? PLACEHOLDER_NAME : e.effects[s.effect_id].name;
+    };
+    for (let i = 1; i < rows.length; i++) {
+      const field = rows[i].querySelector('[name="effect_name"]');
+      if (!field || field.value.trim()) continue;
+      const names = choices.map(p => slotName(p, i));
+      if (names[0] && new Set(names).size === 1) {
+        const name = names[0];
+        if (GRACE_NAMES.has(name) && hasGrace) continue;
+        if (name === PLACEHOLDER_NAME && hasPh) continue;
+        field.value = name;
+        if (GRACE_NAMES.has(name)) hasGrace = true;
+        if (name === PLACEHOLDER_NAME) hasPh = true;
+      }
     }
+    syncInferRowStates();
+    showOrigins();
     resetInference();
-    $("inferStatus").textContent = "已补入所选来源一致的初始名称。其余空白请按实机填写。";
+    $("inferStatus").textContent = "已补全初始词条";
   };
 }
 
@@ -1234,7 +1395,10 @@ function runLabel() {
 function readRound(section) {
   const painted = section.querySelector(".painted").checked;
   const names = [...section.querySelectorAll(".offer")].map(x => x.value.trim());
-  if (painted) names.push(section.querySelector(".paint-offer").value.trim());
+  if (painted) {
+    const pos = Number(section.dataset.paintInsertPos ?? names.length);
+    names.splice(Math.min(names.length, Math.max(0, pos)), 0, section.querySelector(".paint-offer").value.trim());
+  }
   return {names, painted, painting: painted ? section.querySelector(".paint-name").value.trim() : "",
     finish: section.querySelector(".finish").value};
 }
@@ -1244,34 +1408,56 @@ function addObservation() {
   // until their dependent rounds have been removed.
   $("inferRows").querySelectorAll('[name="effect_name"]').forEach(x => x.disabled = true);
   $("prefill").disabled = true;
-  const fields = [...$("inferRows").children].flatMap((row, i) => {
-    const name = row.querySelector('[name="effect_name"]')?.value.trim();
-    return name ? [{name, index:row.dataset.index, slot:i+1}] : [];
-  });
-  let unfinished = inferBase.slots.some(x => x.placeholder);
-  let canPaint = inferCanPaint && fields.every(f => f.index !== "");
+  const slots = [{kind: "fixed", index: "0", name: inferBase.slots[0]?.name || ""}];
+  const rowEls = [...$("inferRows").children];
+  let end = rowEls.length;
+  while (end > 1 && !rowEls[end - 1].querySelector('[name="effect_name"]')?.value.trim()) end--;
+  for (let i = 1; i < end; i++) {
+    const name = rowEls[i].querySelector('[name="effect_name"]')?.value.trim() || "";
+    if (!name) break;
+    const kind = GRACE_NAMES.has(name) ? "grace" : name === PLACEHOLDER_NAME ? "placeholder" : "normal";
+    slots.push({kind, index: rowEls[i].dataset.index, name});
+  }
+  const engine = new Nioh3.ScrollEngine();
+  let base = Nioh3.ScrollState.from_dict(inferBase);
+  let rarity = inferBase.rarity;
+  let unfinished = slots.some(s => s.kind === "placeholder") && engine.finishing_eligible(base);
+  const paintCap = r => r === 5 ? 7 : r === 4 ? 6 : 4;
+  let canPaint = !unfinished && rarity >= 4 && slots.length < paintCap(rarity);
   for (const prev of history.children) {
     const r = readRound(prev);
-    if (r.finish === "success") {
-      unfinished = false;
-      canPaint = true;
-      if (inferBase.rarity === 4) fields.at(-1).slot = 5;
-    }
-    if (r.painted) {
+    if (unfinished) {
+      if (engine.finishing_blocked(base)) return inferError("缺少 R5 恩宠数据，无法推算点睛后的状态。");
+      const [nextBase, info] = engine.apply_finishing_touches(base);
+      const succeeded = r.finish === "success" || (r.finish !== "failure" && info.success);
+      base = nextBase;
+      if (succeeded) {
+        const ph = slots.findIndex(s => s.kind === "placeholder");
+        if (ph >= 0) slots.splice(ph, 1);
+        slots.push({kind: "grace", index: "", name: info.grace_name || "恩宠"});
+        rarity = Math.min(rarity + 1, inferBase.revision > 1 ? 5 : 4);
+        unfinished = false;
+        canPaint = rarity >= 4 && slots.length < paintCap(rarity);
+      }
+    } else if (r.painted) {
       canPaint = false;
-      fields.push({name:r.painting, index:"", slot:fields.length + 2});
+      const at = slots.findIndex(s => s.kind === "grace" || s.kind === "placeholder");
+      slots.splice(at < 0 ? slots.length : at, 0, {kind: "normal", index: "", name: r.painting});
     }
     prev.querySelectorAll(".finish,.painted,.paint-name").forEach(x => x.disabled = true);
   }
+  const fields = slots.map((s, i) => ({...s, slot: i + 1})).filter(s => s.kind === "normal");
+  const paintAt = slots.findIndex(s => s.kind === "grace" || s.kind === "placeholder");
+  const paintInsertPos = slots.slice(0, paintAt < 0 ? slots.length : paintAt).filter(s => s.kind === "normal").length;
   const section = document.createElement("section");
+  section.dataset.paintInsertPos = String(paintInsertPos);
   section.innerHTML = `
     <div class="row-actions" style="justify-content:space-between">
-      <h3>第 ${history.childElementCount+2} 轮 · 跳过一次后</h3>
-      <button type="button" class="small remove-round">撤回此轮记录</button>
+      <h3 style="display:inline-flex;align-items:center;gap:6px">第 ${history.childElementCount+2} 轮 · 跳过一次后 <span class="help-tip" tabindex="0" data-tip="实机只选一次「不替换词条」后记录本轮候选；若实际替换了词条或合轴，请重新载入校准。">?</span></h3>
+      <button type="button" class="small remove-round">撤回此轮</button>
     </div>
-    <p class="muted">实机只选一次「不替换词条」。已推进请直接填。若替换了词条或合轴，请重新载入校准。</p>
-    <label ${unfinished ? "" : "hidden"}>这次点睛
-      <select class="finish"><option value="none">未尝试</option><option value="failure">失败</option><option value="success">成功升阶</option></select>
+    <label ${unfinished ? "" : "hidden"}>通关自动点睛
+      <select class="finish"><option value="none">自动推算（无需填写）</option><option value="failure">失败</option><option value="success">成功升阶</option></select>
     </label>
     <label class="infer-same paint-choice"><input class="painted" type="checkbox">这次新增了添画词条</label>
     <div class="round-change"></div>
@@ -1290,20 +1476,20 @@ function addObservation() {
   }
   const update = () => {
     const success = find(".finish").value === "success";
-    find(".paint-choice").hidden = !(canPaint || success);
+    find(".paint-choice").hidden = unfinished || !canPaint;
     if (find(".paint-choice").hidden) find(".painted").checked = false;
     find(".paint-inputs").hidden = !find(".painted").checked;
     const summary = ["洗练次数 +1"];
-    if (success) summary.push("升至 R" + (inferBase.rarity+1), "杰作变为末槽恩宠",
-      inferBase.rarity === 4 ? "逐槽核对 R5 分位提升" : "保留原分位");
+    if (unfinished) summary.push("自动点睛，本轮不添画");
+    if (success) summary.push("升至 R" + (rarity + 1), "杰作变为末槽恩宠",
+      rarity === 4 ? "逐槽核对 R5 分位提升" : "保留原分位");
     if (find(".finish").value === "failure") summary.push("杰作槽失败次数 +1");
     if (find(".painted").checked) summary.push("恩宠前新增一槽，标记已添画");
     if (summary.length === 1) summary.push("已有词条不变");
     find(".round-change").textContent = summary.join(" · ");
     [...find(".offers").children].forEach((label, i) => {
       const f = fields[i];
-      const slot = success && f.slot === 6 ? 5 : f.slot;
-      label.firstChild.textContent = `槽 ${slot} · ${f.name}`;
+      label.firstChild.textContent = `槽 ${f.slot} · ${f.name}`;
     });
   };
   find(".finish").onchange = find(".painted").onchange = update;
@@ -1311,12 +1497,14 @@ function addObservation() {
     section.remove();
     if (!history.childElementCount) {
       $("inferRows").querySelectorAll('[name="effect_name"]').forEach(x => x.disabled = false);
+      syncInferRowStates();
       showOrigins();
     }
     history.lastElementChild?.querySelectorAll(".finish,.painted,.paint-name").forEach(x => x.disabled = false);
     resetInference();
   };
   setupNames(section);
+  bindHelpTips(section);
   update();
   resetInference();
   section.scrollIntoView({block:"nearest"});
@@ -1335,20 +1523,25 @@ function resetInference() {
   });
 }
 
-function inferRow(slot) {
+function inferRow(slotIndex) {
   const el = document.createElement("div");
   el.className = "infer-line";
-  el.dataset.index = slot?.slot ?? "";
+  el.dataset.index = String(slotIndex);
   el.innerHTML = '<span class="slot-num"></span>';
-  if (slot && !slot.rerollable) {
-    el.insertAdjacentHTML("beforeend", `<div class="infer-fixed"><span class="badge ${slot.grace ? "badge-purple" : "badge-blue"}">${slot.grace ? "恩宠" : "固定"}</span> ${esc(slot.name)}</div>`);
+  if (slotIndex === 0) {
+    const fixedName = inferBase.slots[0]?.name || "";
+    el.insertAdjacentHTML("beforeend", `<div class="infer-fixed"><span class="badge badge-blue">固定</span> <span class="fixed-name">${esc(fixedName)}</span>
+      <select id="inferFixedValue" aria-label="槽位 1 固定数值"></select></div>`);
   } else {
-    for (const [key, label] of [["effect_name", "当前词条"], ["cand_name", "本轮候选"]]) {
+    const effPh = slotIndex === 1 && inferBase.slots[1]?.special_slot
+      ? "当前指引 / 词条"
+      : slotIndex >= 4 ? "当前词条 / 恩宠（多余留空）" : "当前词条";
+    for (const [key, label] of [["effect_name", "当前词条"], ["value", "数值 / 颜色（选填）"], ["cand_name", "本轮候选"]]) {
       el.insertAdjacentHTML("beforeend", `<label><span class="infer-label">${label}</span>
         <input name="${key}" data-label="${label}" data-names
-          placeholder="${key === 'effect_name' ? '当前词条' : '选填候选'}"></label>`);
+          placeholder="${key === 'effect_name' ? effPh : '选填候选'}"></label>`);
     }
-    if (!slot) el.querySelector("input").placeholder = "添画（未添画留空）";
+    el.insertAdjacentHTML("beforeend", '<label class="infer-same retry" hidden><input type="checkbox" data-label="可能洗过">可能洗过</label>');
     setupNames(el);
   }
   return el;
@@ -1359,11 +1552,7 @@ function numberInferRows() {
     row.firstElementChild.textContent = i + 1;
     row.querySelectorAll("input").forEach(el => el.setAttribute("aria-label", `槽位 ${i+1} ${el.dataset.label}`));
   });
-  const first = $("inferRows").querySelector('[name="cand_name"]');
-  if (first) {
-    first.placeholder = "必填本轮候选";
-    first.required = true;
-  }
+  syncInferRowStates();
 }
 
 function openInference() {
@@ -1379,22 +1568,10 @@ function openInference() {
     paths = Nioh3.psOrigins(engine, inferBase);
     $("inferOrigin").replaceChildren(new Option("自动核对可用来源", "auto"),
       ...paths.map(p => new Option(p.label, p.id)));
-    for (const [id, key] of [["inferFixed","fixed"],["inferGrace","grace"]]) {
-      const names = [...new Set(paths.map(p => p[key]).filter(Boolean))];
-      $(id).replaceChildren(new Option("未核对", ""), ...names.map(n => new Option(n,n)));
-      $(id).disabled = !names.length;
-    }
-    $("graceField").hidden = $("inferGrace").disabled;
-    const slots = [...inferBase.slots];
-    if (paths.length === 1 && paths[0].id === "transfer") {
-      // Use the inherited Grace for the form only. Inference still
-      // enumerates the fifth ordinary slot from the player's observation.
-      slots[5] = paths[0].base.slots.at(-1).to_dict(5, engine);
-    }
-    const grace = slots.findIndex(s => s.grace);
-    const at = grace < 0 ? slots.length : grace;
-    if (inferCanPaint) slots.splice(at, 0, null);
-    $("inferRows").replaceChildren(...slots.map(inferRow));
+    const fixedNames = [...new Set(paths.map(p => p.fixed).filter(Boolean))];
+    $("inferFixed").replaceChildren(new Option("未核对", ""), ...fixedNames.map(n => new Option(n, n)));
+    $("inferFixed").disabled = !fixedNames.length;
+    $("inferRows").replaceChildren(...Array.from({length: 7}, (_, i) => inferRow(i)));
     numberInferRows();
     showOrigins();
   }
@@ -1411,9 +1588,10 @@ function inferError(message, field) {
   }
 }
 
-$("inferForm").addEventListener("input", event => {
+$("inferForm").addEventListener("input", () => {
+  syncInferRowStates();
   resetInference();
-  if (["inferOrigin", "inferFixed", "inferGrace"].includes(event.target.id)) showOrigins();
+  showOrigins();
 });
 $("inferModal").addEventListener("close", () => {
   if ($("inferFields").disabled) resetInference();
@@ -1422,17 +1600,42 @@ $("inferForm").addEventListener("submit", async event => {
   event.preventDefault();
   if ($("inferFields").disabled) return;
   resetInference();
-  const rows = [];
-  for (const [i, row] of [...$("inferRows").children].entries()) {
-    if (row.dataset.index === "" && ![...row.querySelectorAll("input")].some(el => el.value.trim())) continue;
-    const item = {base_index: row.dataset.index === "" ? null : Number(row.dataset.index),
-                  fixed: !row.querySelector("input"), retry_same: $("inferSame").checked};
-    for (const el of row.querySelectorAll("input")) {
-      const v = el.value.trim();
-      if (!v && (el.required || el.name === "effect_name")) return inferError(`请填写槽位 ${i+1} 的${el.dataset.label}。`, el);
-      item[el.name] = v;
+  syncInferRowStates();
+  const rowEls = [...$("inferRows").children];
+
+  const rawRows = rowEls.map((row, i) => {
+    if (i === 0) return {fixed: true, effect_name: ""};
+    const eff = row.querySelector('[name="effect_name"]')?.value.trim() || "";
+    const cand = row.querySelector('[name="cand_name"]')?.value.trim() || "";
+    const value = row.querySelector('[name="value"]').value.trim();
+    const retry = row.querySelector(".retry");
+    return {effect_name: eff, cand_name: cand, value, retry_same: !retry.hidden && retry.querySelector("input").checked};
+  });
+  let end = rawRows.length;
+  while (end > 1 && !rawRows[end - 1].effect_name && !rawRows[end - 1].cand_name) end--;
+  const rows = rawRows.slice(0, end);
+  if (rows.length < 2) {
+    return inferError("请按实机填写槽位 2 起的当前词条。", rowEls[1]?.querySelector('[name="effect_name"]'));
+  }
+  let checkedFirstCand = false;
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i];
+    if (!r.effect_name) {
+      return inferError(`请填写槽位 ${i+1} 的当前词条；多余槽位请留空在末尾。`, rowEls[i].querySelector('[name="effect_name"]'));
     }
-    rows.push(item);
+    const valueInput = rowEls[i].querySelector('[name="value"]');
+    if (r.value && !Nioh3.parseValue(r.value, valueInput.optionsList).length)
+      return inferError(`槽位 ${i+1} 数值或颜色不符，请从列表选择或留空。`, valueInput);
+    const nonReroll = GRACE_NAMES.has(r.effect_name) || r.effect_name === PLACEHOLDER_NAME;
+    if (!nonReroll && !checkedFirstCand) {
+      checkedFirstCand = true;
+      if (!r.cand_name) {
+        return inferError(`请填写槽位 ${i+1} 的本轮候选。`, rowEls[i].querySelector('[name="cand_name"]'));
+      }
+    }
+  }
+  if (!checkedFirstCand) {
+    return inferError("请至少填写一个可洗槽位的当前词条和本轮候选。", rowEls[1]?.querySelector('[name="effect_name"]'));
   }
   closeNames();
   const request = inferRequest;
@@ -1449,22 +1652,30 @@ $("inferForm").addEventListener("submit", async event => {
   try {
     // PS calibration always uses the bundled engine, including on the Python site.
     const r = await Nioh3.request("/api/ps_calibrate", {
-      base_state: inferBase, rows, rounds, max_counter: $("inferMax").value.trim(),
-      origin: $("inferOrigin").value, fixed: $("inferFixed").value, grace: $("inferGrace").value
+      base_state: inferBase, rows, flexible: true, rounds, max_counter: $("inferMax").value.trim(),
+      origin: $("inferOrigin").value, fixed: $("inferFixed").value,
+      fixed_value: $("inferFixedValue").value, same_mode: $("inferMode").value
     });
     if (request !== inferRequest) return;
     const n = r.matches.length;
     const counters = new Set(r.matches.map(m => m.counter)).size;
     const sources = new Set(r.matches.map(m => m.origin)).size;
-    const uncertain = n > 1 || r.matches.some(m => m.ambiguous || m.origin === "transfer") || r.warnings.length > 0;
+    const uncertain = !r.confirmed_unique;
     $("inferAdvance").hidden = !n;
-    const info = n ? `已核对 ${rounds.length+1} 轮 · ${counters} 个可能次数 · ${sources} 种来源 · ${uncertain ? "状态未确定，载入仅供试算" : "当前条件下只匹配一组"}`
-      : "无匹配，请核对来源、槽序、点睛失败次数和每轮变化，或尝试同名重算。";
-    $("inferStatus").innerHTML = `<div class="notice ${n && !uncertain ? 'ok' : 'warn'}">${info}<br>本次假设${$("inferSame").checked ? "同名槽也可能换过" : "同名槽未换过"}。未添画的保底为估值。${r.warnings.map(w=>"<br>"+esc(w)).join("")}</div>`;
+    const status = r.truncated ? "触及预算，未搜全" : !r.complete ? "仅核对了部分假设" :
+      r.confirmed_unique ? "完整核对，唯一匹配" : "完整搜索，状态未确定";
+    const info = n ? `已核对 ${rounds.length+1} 轮 · ${counters} 个可能次数 · ${sources} 种来源 · ${status}`
+      : `${r.complete ? "无匹配" : status + "，暂未匹配"}，请核对来源、槽序和每轮变化。`;
+    $("inferStatus").innerHTML = `<div class="notice ${n && !uncertain ? 'ok' : 'warn'}">${info}${r.warnings.map(w=>"<br>"+esc(w)).join("")}</div>`;
     for (const m of r.matches) {
       const el = document.createElement("div");
       el.className = "row-actions infer-result";
       el.innerHTML = `<b>${esc(m.label)} · 洗练 ${rounds.length ? m.original_counter + " → " : ""}${m.counter} 次</b>${m.ambiguous ? '<span>隐藏分位有多组</span>' : ''}<button type="button" class="small">${uncertain ? "试算此组" : "载入"}</button>`;
+      if (m.history?.length) {
+        const path = document.createElement("span");
+        path.textContent = "可达路径 · " + m.history.map(i => i == null ? "跳过" : "换槽 " + (i+1)).join(" → ");
+        el.append(path);
+      }
       el.querySelector("button").onclick = () => loadInference(m, uncertain);
       $("inferResults").append(el);
     }
@@ -1474,8 +1685,8 @@ $("inferForm").addEventListener("submit", async event => {
     $("inferFields").disabled = false;
     const msg = error.message;
     const slot = msg.match(/^槽位 (\d+)/);
-    const key = msg.includes("候选") ? "cand_name" : "effect_name";
-    const field = slot ? $("inferRows").children[Number(slot[1])-1]?.querySelector(`[name="${key}"]`)
+    const key = msg.includes("候选") ? "cand_name" : msg.includes("数值") ? "value" : "effect_name";
+    const field = slot?.[1] === "1" ? $("inferFixedValue") : slot ? $("inferRows").children[Number(slot[1])-1]?.querySelector(`[name="${key}"]`)
       : msg.includes("最大洗练次数") ? $("inferMax") : null;
     inferError(msg, field);
   } finally {
@@ -1691,6 +1902,9 @@ async function doStep(choice) {
     HISTORY.push({ label: `R${HISTORY.length}:${label}`, state: data.state, prediction: data.prediction });
     HIST_IDX = HISTORY.length - 1;
     renderSim();
+    const ft = data.applied_branch.finishing_touches_result;
+    if (ft) showMsg(ft.success ? `点睛成功，升至 R${ft.new_rarity} · ${ft.grace_name}` :
+      `点睛失败，保底→${ft.next_pity}`, ft.success ? "ok" : "warn");
   } catch (e) {
     showMsg("执行失败: " + e.message, "err");
   }
@@ -1712,24 +1926,6 @@ async function applyManualMeta() {
     renderSim();
   } catch (e) {
     showMsg("应用失败: " + e.message, "err");
-  }
-}
-
-async function runFinishingTouches(skip = false) {
-  const cur = currentEntry();
-  if (!cur) return;
-  try {
-    const state = skip ? cur.prediction.branches.find(b => b.choice === null).next_state : cur.state;
-    const data = await api("/api/finishing_touches", "POST", { state });
-    if (currentEntry() !== cur) return;
-    HISTORY = HISTORY.slice(0, HIST_IDX + 1);
-    const info = data.result;
-    HISTORY.push({ label: (skip ? "跳过+" : "") + (info.success ? "点睛成功" : "点睛失败"), state: data.state, prediction: data.prediction });
-    HIST_IDX = HISTORY.length - 1;
-    renderSim();
-    showMsg(info.success ? `R${info.new_rarity} · ${info.grace_name}` : "画龙点睛未成功", info.success ? "ok" : "warn");
-  } catch (e) {
-    showMsg("画龙点睛失败: " + e.message, "err");
   }
 }
 
@@ -1796,12 +1992,11 @@ function renderSim() {
     const ft = pred.finishing_touches;
     $("ftBox").innerHTML = `
       <div class="notice ${ft.success ? 'ok' : 'warn'}" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px">
-        <span><b>画龙点睛</b>（已失败 ${ft.pity} 次） 本轮${ft.success ? '将成功' : '不会成功'}</span>
-        ${st.rarity === 4 && st.slots.length < 6 ? '<span>请先按「首通揭秘后」载入，再点睛。</span>' : `
-        <button class="small" onclick="runFinishingTouches(true)">跳过本轮并点睛</button>
-        <button class="small" onclick="runFinishingTouches()">仅点睛（不推进洗练）</button>`}
+        <span><b>画龙点睛</b>：${ft.success ? '预计成功' : '预计失败（保底 +1）'}</span>
+        <span>${ft.error ? esc(ft.error) : `已失败 ${ft.pity} 次`} <span class="help-tip" tabindex="0" data-tip="本轮替换或跳过通关时自动结算画龙点睛，本轮不触发添画。">?</span></span>
       </div>
     `;
+    bindHelpTips($("ftBox"));
   } else {
     $("ftBox").innerHTML = "";
   }
@@ -1829,9 +2024,9 @@ function renderSim() {
     const branch = pred.branches.find((b) => b.choice === s.slot);
     const offered = pred.rerolls.find((r) => r.slot === s.slot);
     let rightHtml;
-    if (offered && branch) {
+    if (offered) {
       const isStar = offered.star;
-      const paintTag = branch.painting_effect
+      const paintTag = branch?.painting_effect
         ? `<div class="slot-meta" style="color:var(--green)">+添画: ${branch.painting_effect.star ? '★ ' : ''}${effectName(branch.painting_effect)} (${branch.painting_effect.roll}%)</div>`
         : "";
       rightHtml = `
@@ -1841,7 +2036,7 @@ function renderSim() {
             <div class="slot-meta"><b>${offered.value}</b> / ${offered.roll}%</div>
             ${paintTag}
           </div>
-          <button class="small ${isStar ? 'primary' : ''}" onclick="doStep(${s.slot})">替换</button>
+          <button class="small ${isStar ? 'primary' : ''}" onclick="doStep(${s.slot})" ${branch ? "" : "disabled"}>替换</button>
         </div>
       `;
     } else {

@@ -222,12 +222,22 @@ def main():
             for revision in (1, 2):
                 slots = api("init", seed=seed, rarity=3, revision=revision)["state"]["slots"]
                 assert len(slots) == 4 + hit and slots[-1]["placeholder"] == hit
-        assert api("init", seed=957651848, rarity=4)["state"]["slots"][4]["placeholder"]
+        assert api("init", seed=957651848, rarity=4)["state"]["slots"][-1]["placeholder"]
         assert api("init", seed=957651848, rarity=4, revision=1)["state"]["slots"][4]["grace"]
         assert api("init", seed=805363025, rarity=4)["state"]["slots"][4]["grace"]
         forced = api("init", seed=805363025, rarity=4, masterpiece="yes")["state"]["slots"]
-        assert len(forced) == 6 and forced[4]["placeholder"]
+        assert len(forced) == 6 and forced[-1]["placeholder"]
         assert api("init", seed=957651848, rarity=4, masterpiece="no")["state"]["slots"][4]["grace"]
+
+        result = api("init", seed=0x147CCA62, rarity=4, level=186, revision=2,
+                     calamity_extra=False, masterpiece="yes")
+        for choice in (4, 3, None, None):
+            result = api("step", state=result["state"], choice=choice)
+            if choice == 3:
+                slot13 = ScrollState.from_dict(result["state"])
+                assert [(x["effect_id"], x["roll"]) for x in result["prediction"]["rerolls"]] == [
+                    (0x5A80, 91), (0xAC3C, 86), (0xA031, 92), (0x3F41, 95)]
+        assert result["state"]["counter"] == 4 and result["state"]["painting_done"]
 
         # Deep Calamity, guide bit preserved. Skip once per finishing attempt.
         drop = dict(seed=1070826639, rarity=4, calamity_extra=True)
@@ -238,20 +248,42 @@ def main():
         state = api("init", **drop)["state"]
         assert state["rarity"] == 4 and state["slots"][1]["special_slot"]
         assert [(x["effect_id"], x["roll"]) for x in state["slots"]] == [
-            (46611, 95), (35802, 94), (64974, 81), (40610, 90), (1, 0), (52762, 97)]
-        for success in (False, True):
-            state = api("step", state=state, choice=None)["state"]
-            result = api("finishing_touches", state=state)
-            assert result["result"]["success"] == success
+            (46611, 95), (35802, 94), (64974, 81), (40610, 90), (52762, 97), (1, 0)]
+        scan = api("scan", state=state, max_depth=3, lock_grace=True)
+        assert any(x["effect_id"] == 42813 and x["source"] == "添画" for x in scan["reachable"])
+        plan = api("plan", state=state, targets=[{"effect_ids": [42813], "name": "体力"}],
+                   lock_slot_indices=[1, 2, 3, 4], lock_grace=True, max_rounds=3)
+        assert plan["found"] and plan["protection"]["locked_slot_indices"] == [1, 2, 3, 4]
+        solution = plan["solutions"][0]
+        assert [step["choice"] for step in solution["steps"]] == [None, None, None]
+        assert solution["final_state"]["slots"][-1]["effect_id"] == 20120
+        for success, draw, threshold in ((False, 9322, 1999), (True, 2388, 2999)):
+            before = ScrollState.from_dict(state)
+            result = api("step", state=state, choice=None)
+            ft = result["applied_branch"]["finishing_touches_result"]
+            assert (ft["success"], ft["draw"], ft["threshold"]) == (success, draw, threshold)
             state = result["state"]
+            assert not state["painting_done"] and state["pity"] == 0
+            follow = {"names": [x["name"] for x in result["prediction"]["rerolls"]]}
+            matches = api("infer_counter", base_state=before.to_dict(engine), max_counter=2,
+                          rows=observed_rows(engine, before, before), followup=follow)["matches"]
+            assert any(m["counter"] == state["counter"] and m["state"]["slots"] == state["slots"] for m in matches)
             if not success:
-                assert state["slots"][4]["roll"] == 1
+                assert state["slots"][-1]["roll"] == 1
         assert state["rarity"] == 5 and state["slots"][-1]["grace"]
         state = api("step", state=state, choice=None)["state"]
         assert state["counter"] == 3 and state["painting_done"]
         assert [(x["effect_id"], x["roll"]) for x in state["slots"]] == [
             (46611, 95), (35802, 94), (64974, 92), (40610, 91),
             (52762, 97), (42813, 95), (20120, 0)]
+
+        # These early journeys have no R5 Grace lottery. Stop at the
+        # successful ticket without losing the current round's offers.
+        for item_id in (0x516D, 0x1E82):
+            early = api("init", item_id=item_id, **drop, masterpiece="yes")["state"]
+            blocked = api("step", state=early, choice=None)["prediction"]
+            assert blocked["rerolls"] and not blocked["branches"] and blocked["finishing_touches"]["error"]
+            assert api("scan", state=early, max_depth=3)["truncated"]
 
         for seed in (0, 42, 12345):
             s = api("init", seed=seed, rarity=3, masterpiece="yes")["state"]
@@ -302,6 +334,11 @@ def main():
             add("save", save["path"], result)
             print("SAVEDATA02:", result["scroll_count"], "scrolls")
             for record in result["scrolls"]:
+                if record["inventory_slot"] == 12:
+                    saved = engine.parse_record_hex(record["record_hex"])
+                    if saved.seed == slot13.seed and saved.counter == 2 and saved.slots == slot13.slots:
+                        api("init", record_hex=record["record_hex"])
+                        print("#13 343722594 c=2: all six slots match replay")
                 if record["inventory_slot"] in (0, 38, 40, 41, 42):
                     live = api("init", record_hex=record["record_hex"])
                     print("#%d c=%d flag=%d" % (record["inventory_slot"] + 1, live["state"]["counter"],
