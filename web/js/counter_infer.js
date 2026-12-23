@@ -15,14 +15,23 @@
     if (/^[+-]?\d+$/.test(String(raw).trim()) && +raw >= low && +raw <= high) return +raw;
     throw Error(label + "需填写 " + low + "～" + high + " 的整数。");
   }
-  function parseRows(e, base, rows) {
+  function parseRows(e, base, rows, origin) {
     const g = base.rarity;
     if (![3, 4, 5].includes(g) || !base.slots.length || base.slots.length > 7) throw Error("请先载入有效的绘卷。");
     if (!Array.isArray(rows) || rows.length > 7 || rows.some(x => !x || typeof x !== "object" || Array.isArray(x))) throw Error("请按顺序填写绘卷槽位。");
     const order = base.slots.map((_, i) => i);
-    if (rows.length === order.length + 1 && e.painting_eligible(base)) order.splice(insertAt(base.slots), 0, null);
+    const transfer = origin === "transfer";
+    // PS rows always use the visible six-slot R5 layout. -1 represents
+    // the unknown extra slot, distinct from a subsequent R5 painting.
+    if (transfer) order.splice(4, 0, -1);
+    const visible = order.map((_, i) => i);
+    if (rows.length === order.length + 1 && e.painting_eligible(base)) {
+      const at = transfer ? 5 : insertAt(base.slots);
+      order.splice(at, 0, null);
+      visible.splice(at, 0, null);
+    }
     if (rows.some(r => !("base_index" in r))) throw Error("'base_index'");
-    if (rows.length !== order.length || rows.some((r, i) => r.base_index !== order[i])) throw Error("请按初始槽位顺序填写，添画只能在恩宠前新增一次。");
+    if (rows.length !== order.length || rows.some((r, i) => r.base_index !== visible[i])) throw Error("请按初始槽位顺序填写，添画只能在恩宠前新增一次。");
     const normalByName = new Map(),
       specialByName = new Map(),
       observed = new Map(),
@@ -37,6 +46,12 @@
     }
     for (let j = 0; j < 46; j++) for (let k = 0; k < 46; k++) all.add(e.roll_from_indices(g, j, k));
     const rolls = [...all].sort((a, b) => a - b);
+    const oldGrade = transfer ? 4 : origin === "finish" && g === 4 ? 3 : null;
+    const inherited = new Set(rolls);
+    if (oldGrade) {
+      for (let j = 0; j < 46; j++) for (let k = 0; k < 46; k++)
+        inherited.add(e.roll_from_indices(oldGrade, j, k));
+    }
     const options = rows.map((row, i) => {
       const original = base.slots[order[i]],
         initial = original?.to_dict(i, e),
@@ -62,7 +77,7 @@
       const variants = [];
       for (const id of [...ids].sort((a, b) => a - b)) {
         const slots = [];
-        for (const roll of rolls) {
+        for (const roll of order[i] !== null && oldGrade ? inherited : rolls) {
           let x = e._make_slot(id, roll, g, base.level, i, 0, original?.slot_flag ?? 0);
           if (original?.effect_id === id) x = SlotState.from_dict({
             ...original,
@@ -137,7 +152,7 @@
       yield* product(arrays, i + 1, path);
     }
   }
-  function inferCounter(e, base, rows, maxCounter = 100, followup = null) {
+  function inferCounter(e, base, rows, maxCounter = 100, followup = null, ps = null) {
     const start = performance.now(),
       limit = number(maxCounter, "最大洗练次数", 0, 65535);
     if (limit === null) throw Error("请填写最大洗练次数。");
@@ -146,7 +161,7 @@
         observed,
         normalByName, specialByName,
         order
-      } = parseRows(e, base, rows),
+      } = parseRows(e, base, rows, ps?.origin),
       added = order.includes(null),
       nextNames = new Map();
     let painting = "";
@@ -171,10 +186,16 @@
       });
       if (!nextNames.size) throw Error("请至少填写一个下一轮候选。");
     }
-    const minimum = Math.max(+added, options.filter((v, i) => order[i] !== null && !v.some(xs => xs.some(x => same(x, base.slots[order[i]])))).length);
+    // A transfer may have inherited changed slots before the current
+    // counter began. Do not infer a minimum from those replacements.
+    const counted = i => order[i] !== null && ps?.origin !== "transfer";
+    const minimum = Math.max(+added, options.filter((v, i) => counted(i) && !v.some(xs => xs.some(x => same(x, base.slots[order[i]])))).length);
     const combos = options.reduce((a, v) => a * v.reduce((n, x) => n + x.length, 0), 1);
     if (combos * (limit + 1) > 40000000 || combos > 1000000) throw Error("组合过多，请缩小最大洗练次数；确定同名槽位未洗过时，可关闭同名重算。");
-    const changes = slots => slots.filter((x, i) => order[i] !== null && !same(x, base.slots[order[i]])).length;
+    const changes = slots => slots.filter((x, i) => counted(i) && !same(x, base.slots[order[i]])).length;
+    // Equal weighted sums can diverge on a successful R5 boost, as it
+    // takes the maximum separately for each individual slot.
+    const split = ps?.rounds.some(r => r.finish === "success");
     const results = new Map();
     let checks = 0;
     for (const variant of product(options)) {
@@ -185,10 +206,15 @@
       const filters = offerFilters(e, template, observed);
       if (!filters.length) continue;
       const sums = new Map(),
-        collisions = new Map();
+        collisions = new Map(), alternatives = new Map();
       for (let slots of product(variant)) {
         const key = slots.reduce((n, x) => n + Math.imul(x.effect_id, Math.min(100, x.roll)), 0) >>> 0;
         if (sums.has(key)) {
+          if (split) {
+            if (!alternatives.has(key)) alternatives.set(key, []);
+            alternatives.get(key).push(slots);
+            continue;
+          }
           const old = sums.get(key);
           if (changes(slots) < changes(old)) {
             sums.set(key, slots);
@@ -214,8 +240,8 @@
           hits = pass;
           if (!hits.length) break;
         }
-        for (const key of hits) {
-          const slots = sums.get(key);
+        for (const key of hits) for (const slots of alternatives.has(key)
+          ? [sums.get(key), ...alternatives.get(key)] : [sums.get(key)]) {
           if (counter < base.slots.length && changes(slots) > counter) continue;
           let state = template.with({
             counter,
@@ -242,6 +268,10 @@
               });
             }
             if (e._alternatives(state, state.counter, false).some(([i, x]) => nextNames.has(i) && e.effects[x.effect_id].name !== nextNames.get(i))) continue;
+          }
+          if (ps) {
+            state = Nioh3.replayPS(e, state, ps.rounds);
+            if (!state) continue;
           }
           if (!results.has(counter)) {
             if (results.size >= 500) throw Error("匹配超过 500 个次数，请多填几个候选词条或缩小次数范围。");

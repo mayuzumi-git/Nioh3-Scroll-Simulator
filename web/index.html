@@ -396,7 +396,16 @@
   #inferRun { min-width: 100px; }
   .infer-same { flex-direction: row; gap: 4px; align-items: center; cursor: pointer; }
   #inferNext { margin: 10px 0; border-top: 1px solid var(--border); }
-  #inferNext [hidden] { display: none; }
+  #inferModal [hidden] { display: none; }
+  #inferNext section { padding: 10px 0; border-bottom: 1px solid var(--border); }
+  #inferNext section:not(:last-child) .remove-round { display: none; }
+  #inferNext h3 { margin: 0; }
+  #inferSourceNote { line-height: 1.6; margin: 8px 0; }
+  #psPanel { margin-top: 12px; }
+  .muted { color: var(--muted); font-size: 13px; line-height: 1.6; }
+  #inferModal select, #inferModal label { min-width: 0; max-width: 100%; }
+  .round-change { color: var(--gold); font-size: 13px; margin: 6px 0; }
+  #platformMode { margin-bottom: 10px; }
   #inferNext .form-grid { grid-template-columns: repeat(auto-fit,minmax(min(205px,100%),1fr)); margin: 8px 0; }
   .name-picker { position: relative; display: block; min-width: 0; }
   .name-picker input { width: 100%; min-width: 0; padding-right: 28px; }
@@ -434,9 +443,13 @@
 </header>
 
 <main>
+  <div class="row-actions" id="platformMode" role="group" aria-label="游玩平台">
+    <button id="pcMode" class="primary" aria-pressed="true" onclick="setPlatform(false)">PC · 读取存档</button>
+    <button id="psMode" aria-pressed="false" onclick="setPlatform(true)">PS5 · 反推洗练次数</button>
+  </div>
   <!-- Config -->
   <section class="card">
-    <div class="form-grid">
+    <div class="form-grid" id="seedConfig">
       <label>绘卷种子
         <input id="cfgSeed" value="42" placeholder="输入绘卷种子">
       </label>
@@ -492,7 +505,14 @@
       </div>
     </div>
 
-    <div style="margin-top:10px;border-top:1px solid var(--border);padding-top:8px">
+    <div id="psPanel" class="hidden">
+      <div class="row-actions">
+        <button class="primary" id="inferOpen" disabled onclick="openInference()">开始 PS 校准</button>
+        <span class="muted" id="psTip"></span>
+      </div>
+      <div class="muted">按当前稀有度载入。R4 已有恩宠时选「无未完成的杰作」。已升阶的卷在校准时选择来源，校准前只显示种子预览。记录第一轮候选前，请勿替换或跳过。</div>
+    </div>
+    <div id="pcPanel" style="margin-top:10px;border-top:1px solid var(--border);padding-top:8px">
       <div class="row-actions" style="justify-content:space-between">
         <div class="row-actions">
           <b style="color:var(--gold);font-size:12px">存档读取</b>
@@ -547,7 +567,6 @@
           <label style="flex-direction:row;align-items:center;gap:4px">洗练次数
             <input id="manualCounter" type="number" min="0" max="65535" style="width:68px;padding:3px 6px">
           </label>
-          <button class="small" id="inferOpen" disabled onclick="openInference()">反推洗练次数</button>
           <label style="flex-direction:row;align-items:center;gap:4px">添画
             <select id="manualPaintingDone" style="width:auto;padding:3px 6px">
               <option value="0">未完成</option>
@@ -694,38 +713,37 @@
 
 <dialog id="inferModal" class="modal-dialog" aria-labelledby="inferTitle">
   <div class="modal-head">
-    <h2 id="inferTitle">反推洗练次数 <span class="help-tip" tabindex="0" data-tip="按槽位填当前词条和本轮候选。至少填第一个可洗槽的候选。未添画时，最后一个可填槽左右留空，保底按 0 估算。">?</span></h2>
+    <h2 id="inferTitle">PS5 · 连续校准 <span class="help-tip" tabindex="0" data-tip="按槽位填当前词条和本轮候选。至少填第一个可洗槽的候选。未添画时，最后一个可填槽左右留空，保底按 0 估算。">?</span></h2>
     <button class="small" type="button" onclick="$('inferModal').close()">关闭</button>
   </div>
   <div id="inferMeta" class="kv-strip"></div>
   <form id="inferForm" novalidate autocomplete="off">
     <fieldset id="inferFields">
+      <div class="form-grid">
+        <label>绘卷来源<select id="inferOrigin"></select></label>
+        <label>实机固定词条<select id="inferFixed"></select></label>
+        <label id="graceField">实机恩宠<select id="inferGrace"></select></label>
+      </div>
+      <div class="muted" id="inferSourceNote"></div>
+      <div class="row-actions">
+        <b>第 1 轮</b>
+        <button type="button" class="small" id="prefill">补全空白的初始词条</button>
+        <span class="muted">请按实机修改。未添画时，留空标有「添画」的一行。</span>
+      </div>
       <div class="infer-line infer-head" aria-hidden="true">
         <span>槽</span><span>当前词条</span><span>本轮候选</span>
       </div>
       <div id="inferRows"></div>
       <div id="inferNames" role="listbox" aria-label="词条名称" hidden></div>
       <label class="infer-same"><input id="inferSame" type="checkbox">同名重算 <span class="help-tip" tabindex="0" data-tip="洗回过同名词条或不确定时勾选。">?</span></label>
-      <section id="inferNext" hidden>
-        <div class="row-actions" style="justify-content:space-between">
-          <h3>第二轮核对 · 仅跳过一次 <span class="help-tip" tabindex="0" data-tip="游戏中选一次“不替换词条”，再填下一轮候选。已推进过就直接填，勿重复推进。载入后使用第二轮状态。">?</span></h3>
-          <button type="button" class="small" onclick="showFollowup(false)">返回单轮反推</button>
-        </div>
-
-        <label id="inferPaintChoice" class="infer-same"><input type="checkbox" id="inferPaintedNow" onchange="toggleNextPaint()">本轮已添画</label>
-        <div id="inferNextRows" class="form-grid"></div>
-        <div id="inferNewPaint" class="form-grid" hidden>
-          <label>新添画的词条<input id="inferPaintName" data-names></label>
-          <label>新增槽的下一轮候选<input id="inferPaintOffer" data-names placeholder="选填"></label>
-        </div>
-      </section>
+      <div id="inferNext"></div>
       <div class="row-actions infer-actions">
         <label>最大洗练次数<input id="inferMax" inputmode="numeric" size="9" value="100"></label>
         <button class="primary" id="inferRun" type="submit">开始反推</button>
       </div>
     </fieldset>
     <div id="inferStatus" role="status"></div>
-    <button type="button" class="small primary" id="inferAdvance" hidden onclick="showFollowup(true)">下一轮筛选</button>
+    <button type="button" class="small primary" id="inferAdvance" hidden onclick="addObservation()">再核对一轮</button>
     <div id="inferResults"></div>
 
   </form>
@@ -746,6 +764,7 @@
 <script src="js/scroll_sim.js"></script>
 <script src="js/planner.js"></script>
 <script src="js/counter_infer.js"></script>
+<script src="js/ps_calibration.js"></script>
 <script src="js/save_reader.js"></script>
 <script src="js/local_api.js"></script>
 <script>
@@ -1150,45 +1169,161 @@ nameList.addEventListener("click", e => chooseName(e.target.closest('[role="opti
 $("inferModal").addEventListener("scroll", closeNames);
 $("inferModal").addEventListener("close", closeNames);
 window.addEventListener("resize", closeNames);
-setupNames($("inferNewPaint"));
-
-function showFollowup(enabled) {
-  resetInference();
-  $("inferNext").hidden = !enabled;
-  $("inferPaintedNow").checked = false;
-  $("inferPaintName").value = $("inferPaintOffer").value = "";
-  $("inferAdvance").hidden = true;
-  if (enabled) {
-    $("inferPaintChoice").hidden = !inferCanPaint || !!$("inferRows").querySelector('[data-index=""] [name="effect_name"]')?.value.trim();
-    const list = $("inferNextRows");
-    list.replaceChildren();
-    for (const [i, row] of [...$("inferRows").children].entries()) {
-      const name = row.querySelector('[name="effect_name"]');
-      if (!name?.value.trim()) continue;
-      const label = document.createElement("label");
-      label.dataset.index = row.dataset.index;
-      label.innerHTML = `槽 ${i+1} · ${esc(name.value.trim())}<input data-names placeholder="下一轮候选">`;
-      list.append(label);
-    }
-    setupNames(list);
-    toggleNextPaint();
-    list.querySelector("input")?.focus();
-    $("inferNext").scrollIntoView({block:"nearest"});
+let psMode = false;
+let paths = [];
+let configDirty = false;
+function setPlatform(ps) {
+  psMode = ps;
+  for (const [id, active] of [["pcMode", !ps], ["psMode", ps]]) {
+    $(id).classList.toggle("primary", active);
+    $(id).setAttribute("aria-pressed", String(active));
   }
-  $("inferRun").textContent = enabled ? "核对下一轮" : "开始反推";
+  $("pcPanel").classList.toggle("hidden", ps);
+  $("psPanel").classList.toggle("hidden", !ps);
+  refreshPlatform();
+}
+function refreshPlatform() {
+  const ready = inferBase && !configDirty;
+  $("inferOpen").disabled = !psMode || !ready;
+  $("inferOpen").textContent = ready && inferDraft === inferBase ? "继续 PS 校准" : "开始 PS 校准";
+  $("psTip").textContent = ready ? `种子 ${inferBase.displayed_seed} · R${inferBase.rarity} · 首通后`
+    : "请先选择「首通揭秘后」，再点载入。";
+}
+$("seedConfig").addEventListener("input", () => {
+  configDirty = true;
+  refreshPlatform();
+});
+function showOrigins() {
+  const choices = paths.filter(p =>
+    ($("inferOrigin").value === "auto" || p.id === $("inferOrigin").value) &&
+    (!$("inferFixed").value || p.fixed === $("inferFixed").value) &&
+    (!$("inferGrace").value || p.grace === $("inferGrace").value));
+  $("inferSourceNote").textContent = !choices.length ? "当前来源与固定词条或恩宠不一致。"
+    : choices.length === 1 ? choices[0].note : "会分别核对各条路径。固定词条和恩宠相同也可能有不同来源。合轴仅推测普通 R4 底卷。";
+  $("prefill").disabled = !choices.length || !!$("inferNext").childElementCount;
+  const visible = choices.length ? choices : paths;
+  for (const row of $("inferRows").children) {
+    const fixed = row.querySelector(".infer-fixed");
+    if (!fixed) continue;
+    const i = Number(row.dataset.index);
+    if (inferBase.slots[i].placeholder) continue;
+    const grace = i !== 0;
+    fixed.textContent = (grace ? "恩宠 · " : "固定 · ") +
+      [...new Set(visible.map(p => grace ? p.grace : p.fixed))].join(" / ");
+  }
+  $("prefill").onclick = () => {
+    const e = new Nioh3.ScrollEngine();
+    for (const row of $("inferRows").children) {
+      const field = row.querySelector('[name="effect_name"]');
+      if (!field || field.value || row.dataset.index === "") continue;
+      const i = Number(row.dataset.index);
+      const names = choices.map(p => p.id === "transfer" && i === 4 ? "" : e.effects[p.base.slots[i].effect_id].name);
+      if (new Set(names).size === 1) field.value = names[0];
+    }
+    resetInference();
+    $("inferStatus").textContent = "已补入所选来源一致的初始名称。其余空白请按实机填写。";
+  };
 }
 
-function toggleNextPaint() {
-  const painted = $("inferPaintedNow").checked;
-  $("inferNewPaint").hidden = !painted;
-  $("inferPaintName").required = painted;
-  if (painted) $("inferPaintName").focus();
+function runLabel() {
+  const n = $("inferNext").childElementCount;
+  return n ? `核对全部 ${n+1} 轮` : "开始反推";
+}
+function readRound(section) {
+  const painted = section.querySelector(".painted").checked;
+  const names = [...section.querySelectorAll(".offer")].map(x => x.value.trim());
+  if (painted) names.push(section.querySelector(".paint-offer").value.trim());
+  return {names, painted, painting: painted ? section.querySelector(".paint-name").value.trim() : "",
+    finish: section.querySelector(".finish").value};
+}
+function addObservation() {
+  const history = $("inferNext");
+  // Earlier offers remain editable. Freeze only the layout and events
+  // until their dependent rounds have been removed.
+  $("inferRows").querySelectorAll('[name="effect_name"]').forEach(x => x.disabled = true);
+  $("prefill").disabled = true;
+  const fields = [...$("inferRows").children].flatMap((row, i) => {
+    const name = row.querySelector('[name="effect_name"]')?.value.trim();
+    return name ? [{name, index:row.dataset.index, slot:i+1}] : [];
+  });
+  let unfinished = inferBase.slots.some(x => x.placeholder);
+  let canPaint = inferCanPaint && fields.every(f => f.index !== "");
+  for (const prev of history.children) {
+    const r = readRound(prev);
+    if (r.finish === "success") {
+      unfinished = false;
+      canPaint = true;
+      if (inferBase.rarity === 4) fields.at(-1).slot = 5;
+    }
+    if (r.painted) {
+      canPaint = false;
+      fields.push({name:r.painting, index:"", slot:fields.length + 2});
+    }
+    prev.querySelectorAll(".finish,.painted,.paint-name").forEach(x => x.disabled = true);
+  }
+  const section = document.createElement("section");
+  section.innerHTML = `
+    <div class="row-actions" style="justify-content:space-between">
+      <h3>第 ${history.childElementCount+2} 轮 · 跳过一次后</h3>
+      <button type="button" class="small remove-round">撤回此轮记录</button>
+    </div>
+    <p class="muted">实机只选一次「不替换词条」。已推进请直接填。若替换了词条或合轴，请重新载入校准。</p>
+    <label ${unfinished ? "" : "hidden"}>这次点睛
+      <select class="finish"><option value="none">未尝试</option><option value="failure">失败</option><option value="success">成功升阶</option></select>
+    </label>
+    <label class="infer-same paint-choice"><input class="painted" type="checkbox">这次新增了添画词条</label>
+    <div class="round-change"></div>
+    <div class="form-grid offers"></div>
+    <div class="form-grid paint-inputs" hidden>
+      <label>新添画的词条<input class="paint-name" data-names></label>
+      <label>新增槽的候选<input class="paint-offer" data-names placeholder="选填"></label>
+    </div>`;
+  history.append(section);
+  const find = selector => section.querySelector(selector);
+  for (const field of fields) {
+    const label = document.createElement("label");
+    label.dataset.index = field.index;
+    label.innerHTML = `<span></span><input class="offer" data-names placeholder="候选词条">`;
+    find(".offers").append(label);
+  }
+  const update = () => {
+    const success = find(".finish").value === "success";
+    find(".paint-choice").hidden = !(canPaint || success);
+    if (find(".paint-choice").hidden) find(".painted").checked = false;
+    find(".paint-inputs").hidden = !find(".painted").checked;
+    const summary = ["洗练次数 +1"];
+    if (success) summary.push("升至 R" + (inferBase.rarity+1), "杰作变为末槽恩宠",
+      inferBase.rarity === 4 ? "逐槽核对 R5 分位提升" : "保留原分位");
+    if (find(".finish").value === "failure") summary.push("杰作槽失败次数 +1");
+    if (find(".painted").checked) summary.push("恩宠前新增一槽，标记已添画");
+    if (summary.length === 1) summary.push("已有词条不变");
+    find(".round-change").textContent = summary.join(" · ");
+    [...find(".offers").children].forEach((label, i) => {
+      const f = fields[i];
+      const slot = success && f.slot === 6 ? 5 : f.slot;
+      label.firstChild.textContent = `槽 ${slot} · ${f.name}`;
+    });
+  };
+  find(".finish").onchange = find(".painted").onchange = update;
+  find(".remove-round").onclick = () => {
+    section.remove();
+    if (!history.childElementCount) {
+      $("inferRows").querySelectorAll('[name="effect_name"]').forEach(x => x.disabled = false);
+      showOrigins();
+    }
+    history.lastElementChild?.querySelectorAll(".finish,.painted,.paint-name").forEach(x => x.disabled = false);
+    resetInference();
+  };
+  setupNames(section);
+  update();
+  resetInference();
+  section.scrollIntoView({block:"nearest"});
 }
 
 function resetInference() {
   inferRequest++;
   $("inferFields").disabled = false;
-  $("inferRun").textContent = $("inferNext").hidden ? "开始反推" : "核对下一轮";
+  $("inferRun").textContent = runLabel();
   $("inferAdvance").hidden = true;
   $("inferResults").replaceChildren();
   $("inferStatus").replaceChildren();
@@ -1211,6 +1346,7 @@ function inferRow(slot) {
         <input name="${key}" data-label="${label}" data-names
           placeholder="${key === 'effect_name' ? '当前词条' : '选填候选'}"></label>`);
     }
+    if (!slot) el.querySelector("input").placeholder = "添画（未添画留空）";
     setupNames(el);
   }
   return el;
@@ -1229,18 +1365,36 @@ function numberInferRows() {
 }
 
 function openInference() {
-  if (!inferBase) return;
+  if (!psMode || !inferBase || $("inferOpen").disabled) return;
   if (inferDraft !== inferBase) {
     inferDraft = inferBase;
-    showFollowup(false);
+    $("inferNext").replaceChildren();
+    resetInference();
     $("inferForm").reset();
+    refreshPlatform();
     $("inferMeta").textContent = `${inferBase.item_name} · 种子 ${inferBase.displayed_seed} · R${inferBase.rarity} Lv.${inferBase.level}`;
+    const engine = new Nioh3.ScrollEngine();
+    paths = Nioh3.psOrigins(engine, inferBase);
+    $("inferOrigin").replaceChildren(new Option("自动核对可用来源", "auto"),
+      ...paths.map(p => new Option(p.label, p.id)));
+    for (const [id, key] of [["inferFixed","fixed"],["inferGrace","grace"]]) {
+      const names = [...new Set(paths.map(p => p[key]).filter(Boolean))];
+      $(id).replaceChildren(new Option("未核对", ""), ...names.map(n => new Option(n,n)));
+      $(id).disabled = !names.length;
+    }
+    $("graceField").hidden = $("inferGrace").disabled;
     const slots = [...inferBase.slots];
+    if (paths.length === 1 && paths[0].id === "transfer") {
+      // Use the inherited Grace for the form only. Inference still
+      // enumerates the fifth ordinary slot from the player's observation.
+      slots[5] = paths[0].base.slots.at(-1).to_dict(5, engine);
+    }
     const grace = slots.findIndex(s => s.grace);
     const at = grace < 0 ? slots.length : grace;
     if (inferCanPaint) slots.splice(at, 0, null);
     $("inferRows").replaceChildren(...slots.map(inferRow));
     numberInferRows();
+    showOrigins();
   }
   $("inferModal").showModal();
   $("inferRows").querySelector('[name="effect_name"]')?.focus();
@@ -1256,8 +1410,8 @@ function inferError(message, field) {
 }
 
 $("inferForm").addEventListener("input", event => {
-  if (event.target.name === "effect_name" && !$("inferNext").hidden) showFollowup(false);
-  else resetInference();
+  resetInference();
+  if (["inferOrigin", "inferFixed", "inferGrace"].includes(event.target.id)) showOrigins();
 });
 $("inferModal").addEventListener("close", () => {
   if ($("inferFields").disabled) resetInference();
@@ -1280,36 +1434,36 @@ $("inferForm").addEventListener("submit", async event => {
   }
   closeNames();
   const request = inferRequest;
-  let followup = null;
-  if (!$("inferNext").hidden) {
-    const inputs = [...$("inferNextRows").querySelectorAll("input")];
-    const names = inputs.map(el => el.value.trim());
-    const painted = $("inferPaintedNow").checked;
-    const painting = painted ? $("inferPaintName").value.trim() : "";
-    if (painted && !painting) return inferError("请填新添画的词条名称。", $("inferPaintName"));
-    if (painted) names.push($("inferPaintOffer").value.trim());
-    if (!names.some(Boolean)) return inferError("至少填一个下一轮候选", inputs[0]);
-    followup = {names, painting};
+  const rounds = [];
+  for (const section of $("inferNext").children) {
+    const round = readRound(section);
+    if (round.painted && !round.painting) return inferError("请填写新添画的词条。", section.querySelector(".paint-name"));
+    if (!round.names.some(Boolean)) return inferError("每轮至少填一个候选。", section.querySelector(".offer"));
+    rounds.push(round);
   }
   $("inferFields").disabled = true;
   $("inferRun").textContent = "反推中…";
   $("inferStatus").textContent = "正在核对本轮候选…";
   try {
-    const r = await api("/api/infer_counter", "POST", {
-      base_state: inferBase, rows, followup, max_counter: $("inferMax").value.trim()
+    // PS calibration always uses the bundled engine, including on the Python site.
+    const r = await Nioh3.request("/api/ps_calibrate", {
+      base_state: inferBase, rows, rounds, max_counter: $("inferMax").value.trim(),
+      origin: $("inferOrigin").value, fixed: $("inferFixed").value, grace: $("inferGrace").value
     });
     if (request !== inferRequest) return;
     const n = r.matches.length;
-    const uncertain = n > 1 || r.matches.some(m => m.ambiguous);
-    $("inferAdvance").hidden = !!followup || !uncertain;
-    const info = n ? `匹配 ${n} 组${followup ? " · 第二轮" : ""}`
-      : followup ? "两轮不匹配，请核对候选和添画" : "无匹配，请核对输入或提高次数上限";
-    $("inferStatus").innerHTML = `<div class="notice ${n && !uncertain ? 'ok' : 'warn'}">${info} · ${r.elapsed_ms} ms</div>`;
+    const counters = new Set(r.matches.map(m => m.counter)).size;
+    const sources = new Set(r.matches.map(m => m.origin)).size;
+    const uncertain = n > 1 || r.matches.some(m => m.ambiguous || m.origin === "transfer") || r.warnings.length > 0;
+    $("inferAdvance").hidden = !n;
+    const info = n ? `已核对 ${rounds.length+1} 轮 · ${counters} 个可能次数 · ${sources} 种来源 · ${uncertain ? "状态未确定，载入仅供试算" : "当前条件下只匹配一组"}`
+      : "无匹配，请核对来源、槽序、点睛失败次数和每轮变化，或尝试同名重算。";
+    $("inferStatus").innerHTML = `<div class="notice ${n && !uncertain ? 'ok' : 'warn'}">${info}<br>本次假设${$("inferSame").checked ? "同名槽也可能换过" : "同名槽未换过"}。未添画的保底为估值。${r.warnings.map(w=>"<br>"+esc(w)).join("")}</div>`;
     for (const m of r.matches) {
       const el = document.createElement("div");
       el.className = "row-actions infer-result";
-      el.innerHTML = `<b>洗练次数 ${followup ? m.original_counter + " → " : ""}${m.counter}</b>${m.ambiguous ? '<span>组合不唯一</span>' : ''}<button type="button" class="small" aria-label="载入洗练次数 ${m.counter}">载入</button>`;
-      el.querySelector("button").onclick = () => loadInference(m, n);
+      el.innerHTML = `<b>${esc(m.label)} · 洗练 ${rounds.length ? m.original_counter + " → " : ""}${m.counter} 次</b>${m.ambiguous ? '<span>隐藏分位有多组</span>' : ''}<button type="button" class="small">${uncertain ? "试算此组" : "载入"}</button>`;
+      el.querySelector("button").onclick = () => loadInference(m, uncertain);
       $("inferResults").append(el);
     }
     ($("inferResults").firstElementChild || $("inferStatus")).scrollIntoView({block:"nearest"});
@@ -1325,26 +1479,31 @@ $("inferForm").addEventListener("submit", async event => {
   } finally {
     if (request === inferRequest) {
       $("inferFields").disabled = false;
-      $("inferRun").textContent = followup ? "核对下一轮" : "开始反推";
+      $("inferRun").textContent = runLabel();
     }
   }
 });
 
-async function loadInference(match, count) {
+async function loadInference(match, uncertain) {
   const request = ++inferRequest;
   $("inferFields").disabled = true;
   $("inferResults").querySelectorAll("button").forEach(b => b.disabled = true);
   try {
-    const data = await api("/api/recalc", "POST", {state: match.state});
+    // Recalculating every value at the new grade would overwrite retained
+    // pre-upgrade values. The replay already contains complete slot records.
+    const e = new Nioh3.ScrollEngine();
+    const data = {state: match.state, prediction: e.predict_round(Nioh3.ScrollState.from_dict(match.state))};
     if (request !== inferRequest || !$("inferModal").open) return;
     HISTORY = [{label: "反推", ...data}];
     HIST_IDX = 0;
     inferNote = [
-      count > 1 ? "次数不唯一" : "",
+      match.label, uncertain ? "状态未确定，仅供试算" : "",
       match.ambiguous ? "组合不唯一" : "",
+      match.origin === "transfer" ? "合轴补槽和数值待实机核对" : "",
       "反推结果",
-      data.prediction.painting.eligible ? "添画保底估值 0" : ""
+      data.prediction.painting.eligible ? "添画保底估值 " + data.state.pity : ""
     ].filter(Boolean).join(" · ");
+    switchTab("sim");
     renderSim();
     $("inferModal").close();
   } catch (error) {
@@ -1392,7 +1551,8 @@ async function initScroll() {
       placeholder.roll = pity;
       data = await api("/api/recalc", "POST", {state: data.state});
     }
-    inferBase = data.state;
+    inferBase = payload.stage_mode === "finalized" ? data.state : null;
+    configDirty = false;
     inferCanPaint = data.prediction.painting.eligible;
     inferNote = "";
     HISTORY = [{ label: "初始", state: data.state, prediction: data.prediction }];
@@ -1505,6 +1665,7 @@ async function loadSaveScrollIntoSim(idx) {
     updateMasterpieceFields();
     $("cfgDepthMode").value = data.state.calamity_extra ? "extra" : "normal";
     inferBase = null;
+    configDirty = false;
     inferNote = "";
     HISTORY = [{ label: `#${entry.inventory_slot + 1}`, state: data.state, prediction: data.prediction }];
     HIST_IDX = 0;
@@ -1583,9 +1744,7 @@ function renderSim() {
     resetInference();
     $("inferModal").close();
   }
-  const supported = META.capabilities?.includes("infer_followup");
-  $("inferOpen").disabled = !inferBase || !supported;
-  $("inferOpen").title = !supported ? "请重启模拟器以更新后台" : !inferBase ? "存档已包含次数，按种子载入可反推" : "基于载入的种子和本轮候选推算";
+  refreshPlatform();
   $("inferNote").textContent = inferNote;
   $("inferNote").classList.toggle("hidden", !inferNote);
   $("planStart").innerHTML = HISTORY.map((entry, i) =>
@@ -2008,6 +2167,7 @@ function renderTheoPool() {
   `).join("");
 }
 
+setPlatform(new URLSearchParams(location.search).get("mode") === "ps");
 loadMeta();
 </script>
 </body>

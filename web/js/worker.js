@@ -1,6 +1,6 @@
 "use strict";
 
-importScripts("../data/scroll_data.js", "scroll_sim.js", "planner.js", "counter_infer.js", "save_reader.js", "local_api.js");
+importScripts("../data/scroll_data.js", "scroll_sim.js", "planner.js", "counter_infer.js", "ps_calibration.js", "save_reader.js", "local_api.js");
 onmessage = async ({
   data: {
     id,

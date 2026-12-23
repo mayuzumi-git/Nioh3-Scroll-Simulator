@@ -66,6 +66,8 @@
           if ((b.stage_mode ?? "finalized") === "finalized") s = e.finalize_first_clear(s);
           return predict(s);
         }
+      case "/api/ps_calibrate":
+        return Nioh3.calibrate(e, b);
       case "/api/infer_counter":
         return inferCounter(e, ScrollState.from_dict(b.base_state), b.rows, b.max_counter, b.followup);
     }
@@ -133,7 +135,7 @@
     pending.clear();
   }
   function request(path, body = {}) {
-    if (failed || typeof document === "undefined" || location.protocol === "file:" || typeof Worker === "undefined" || !["/api/plan", "/api/scan", "/api/infer_counter"].includes(path)) return localApi(path, body);
+    if (failed || typeof document === "undefined" || location.protocol === "file:" || typeof Worker === "undefined" || !["/api/plan", "/api/scan", "/api/infer_counter", "/api/ps_calibrate"].includes(path)) return localApi(path, body);
     return new Promise((resolve, reject) => {
       pending.set(++id, {
         resolve,
