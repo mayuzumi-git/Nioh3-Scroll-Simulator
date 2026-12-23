@@ -78,6 +78,8 @@ def main() -> None:
         p.add_argument("--seed", required=True, help="绘卷 Seed（十进制或 0x 十六进制）")
         p.add_argument("--item", default="0xD523", help="绘卷 ID (默认 0xD523 战界)")
         p.add_argument("--rarity", type=int, default=5, choices=[3, 4, 5])
+        p.add_argument("--masterpiece", choices=["auto", "yes", "no"], default="auto",
+                       help="掉落时是否带未完成的杰作（默认按无加成推算）")
         p.add_argument("--level", type=int, default=200)
         p.add_argument("--revision", type=int, default=2, choices=[1, 2])
         p.add_argument("--calamity-extra", action="store_true", help="战界深度 > 20")
@@ -112,6 +114,7 @@ def main() -> None:
         level=args.level,
         revision=args.revision,
         calamity_extra=args.calamity_extra,
+        masterpiece=args.masterpiece,
     )
     if not args.stage_one:
         state = engine.finalize_first_clear(state)

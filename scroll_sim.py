@@ -705,6 +705,7 @@ class ScrollEngine:
         level: int,
         revision: int = 2,
         calamity_extra: bool = False,
+        masterpiece: str = "auto",
     ) -> ScrollState:
         rev = 2 if revision == 0 else revision
         ng = playthrough_for_item(item_id)
@@ -746,7 +747,7 @@ class ScrollEngine:
         caps = self.capacities(rarity)
         out: List[SlotState] = []
 
-        for i in range(n):
+        for i in range(n - start):
             req_bonus, req_special = requests[i]
             cands = self._get_fast_candidates(item_id, rarity, 59, (req_bonus, req_special))
             pool = [
@@ -774,22 +775,20 @@ class ScrollEngine:
             prior_lo |= eff.conflict_lo
             prior_hi |= eff.conflict_hi
             caps[eff.category] -= 1
-            if i < n - start:
-                out.append(self._make_slot(eid, rv, rarity, level, i, slot_flag=int(req_special)))
+            out.append(self._make_slot(eid, rv, rarity, level, i, slot_flag=int(req_special)))
 
-        if grace_id is not None:
+        # 0x25052D0 runs after occupied slots have been skipped. At zero
+        # drop bonus the single-precision threshold is 999, not 1000.
+        eligible = rarity == 3 or (rarity == 4 and rev > 1 and grace_id is not None)
+        if masterpiece not in ("auto", "yes", "no") or (masterpiece == "yes" and not eligible):
+            raise ValueError("未完成的杰作仅适用于 R3 或 DLC2 的 R4 绘卷。")
+        if eligible and masterpiece == "auto":
+            threshold = int(f32_mul(f32_mul(self.param(0xD254), _F32_0_01), _F32_10000_0))
+            masterpiece = "yes" if rng.index(10000) < threshold else "no"
+        if masterpiece == "yes":
+            out.append(self._make_slot(1, 0, rarity, level, len(out), 0x80))
+        elif grace_id is not None:
             out.append(self._make_slot(grace_id, 0, rarity, level, len(out), 2))
-        if rarity == 3:
-            out.append(
-                SlotState(
-                    group_key=0,
-                    effect_id=1,
-                    value=0,
-                    roll=0,
-                    cat_flags=0,
-                    eff_flags=0x84,
-                )
-            )
 
         return ScrollState(
             item_id=item_id,
@@ -885,16 +884,19 @@ class ScrollEngine:
 
         return category_draw, pool
 
-    def _alternatives(self, state: ScrollState, counter: int, first: bool) -> List[Tuple[int, SlotState]]:
+    def _alternatives(self, state: ScrollState, counter: int, first: bool, reveal: bool = True) -> List[Tuple[int, SlotState]]:
         prior_groups: List[int] = []
         out: List[Tuple[int, SlotState]] = []
+        # Preserve the existing ordinary R4 reveal path. Masterpiece replays
+        # retain the guide pool and only replace a non-star original.
+        masterpiece = first and any(s.is_placeholder for s in state.slots)
         for i, s in enumerate(state.slots):
             if s.is_locked or s.is_grace or s.is_placeholder:
                 continue
-            cand = self.replace_slot(state, i, counter, prior_groups, True, allow_special=not first)
+            cand = self.replace_slot(state, i, counter, prior_groups, reveal, allow_special=not first or masterpiece)
             prior_groups.append(cand.group_key)
             out.append((i, cand))
-            if first and cand.is_star:
+            if first and cand.is_star and not (masterpiece and s.is_star):
                 return [(i, cand)]
         if first:
             return []
@@ -911,13 +913,17 @@ class ScrollEngine:
             slots[idx] = cand
         n = len(slots)
         if n < 6 and any(s.is_placeholder for s in slots):
-            tmp_state = ScrollState(**{**state.__dict__, "slots": tuple(slots)})
-            added = self.replace_slot(tmp_state, n, 0, [], False, grade_override=5)
-            slots.append(added)
+            # Temporary R5 fill replays non-reveal offers for exclusions only.
+            tmp = ScrollState(**{**state.__dict__, "slots": tuple(slots), "rarity": 5})
+            prior = [s.group_key for _, s in self._alternatives(tmp, 0, False, reveal=False)]
+            slots.append(self.replace_slot(tmp, n, 0, prior, False))
         return ScrollState(**{**state.__dict__, "slots": tuple(slots)})
 
     def painting_eligible(self, state: ScrollState) -> bool:
         n = len(state.slots)
+        # A fresh R4 masterpiece reserves its sixth slot for the first clear.
+        if state.rarity == 4 and any(s.is_placeholder for s in state.slots):
+            return False
         if n >= 7 or (state.flags & (1 << 29)) != 0:
             return False
         cap = u32_at(self.gd.rarity_roll_rows[state.rarity], 76) + (1 if state.rarity >= 4 else 0)
@@ -985,14 +991,8 @@ class ScrollEngine:
         grace_id = draw_weighted(gpool, grng)
         geff = self.gd.effects_by_id[grace_id]
         slots = list(state.slots)
-        slots[id1_idx] = SlotState(
-            group_key=geff.group_key,
-            effect_id=grace_id,
-            value=0,
-            roll=0,
-            cat_flags=0,
-            eff_flags=0x82,
-        )
+        slots.pop(id1_idx)
+        slots.append(self._make_slot(grace_id, 0, new_grade, state.level, len(slots), 0x82))
         # If reaching R5, upgrade rolls via 0x250008C
         if new_grade >= 5:
             d = state.seed & DISPLAY_MASK

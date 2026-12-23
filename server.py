@@ -198,6 +198,7 @@ def create_app_handler(engine: ScrollEngine, catalog: List[Dict[str, object]]):
                             level=level,
                             revision=revision,
                             calamity_extra=calamity_extra,
+                            masterpiece=body.get("masterpiece", "auto"),
                         )
                         if stage_mode == "finalized":
                             state = engine.finalize_first_clear(state)

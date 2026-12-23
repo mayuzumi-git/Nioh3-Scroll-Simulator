@@ -462,6 +462,16 @@
           <option value="3">R3 大名物</option>
         </select>
       </label>
+      <label id="masterpieceField">掉落时的未完成杰作
+        <select id="cfgMasterpiece">
+          <option value="auto">自动（无加成）</option>
+          <option value="yes">有未完成的杰作</option>
+          <option value="no">无未完成的杰作</option>
+        </select>
+      </label>
+      <label id="ftPityField">点睛已失败次数
+        <input id="cfgFtPity" type="number" min="0" max="255" value="0">
+      </label>
       <label>等级
         <input id="cfgLevel" type="number" min="1" max="200" value="200">
       </label>
@@ -1347,6 +1357,19 @@ async function loadInference(match, count) {
   }
 }
 
+function updateMasterpieceFields() {
+  const grade = $("cfgRarity").value;
+  const eligible = grade === "3" || (grade === "4" && $("cfgRev").value === "2");
+  $("masterpieceField").classList.toggle("hidden", !eligible);
+  if (!eligible) $("cfgMasterpiece").value = "auto";
+  const pity = $("cfgMasterpiece").value === "yes" && $("cfgStage").value === "finalized";
+  $("ftPityField").classList.toggle("hidden", !pity);
+  if (!pity) $("cfgFtPity").value = "0";
+}
+for (const id of ["cfgRarity", "cfgRev", "cfgMasterpiece", "cfgStage"])
+  $(id).addEventListener("change", updateMasterpieceFields);
+updateMasterpieceFields();
+
 async function initScroll() {
   showMsg("");
   try {
@@ -1358,8 +1381,17 @@ async function initScroll() {
       level: parseInt($("cfgLevel").value, 10) || 200,
       revision: parseInt($("cfgRev").value, 10),
       stage_mode: $("cfgStage").value,
+      masterpiece: $("cfgMasterpiece").value,
     };
-    const data = await api("/api/init", "POST", payload);
+    if (!$("cfgFtPity").reportValidity()) return;
+    let data = await api("/api/init", "POST", payload);
+    // Failed attempts affect reroll seeding only after the first-clear fill.
+    const pity = Number($("cfgFtPity").value);
+    const placeholder = data.state.slots.find(x => x.placeholder);
+    if (placeholder && pity) {
+      placeholder.roll = pity;
+      data = await api("/api/recalc", "POST", {state: data.state});
+    }
     inferBase = data.state;
     inferCanPaint = data.prediction.painting.eligible;
     inferNote = "";
@@ -1469,6 +1501,8 @@ async function loadSaveScrollIntoSim(idx) {
     $("cfgRarity").value = String(data.state.rarity);
     $("cfgLevel").value = String(data.state.level);
     $("cfgRev").value = String(data.state.revision);
+    $("cfgMasterpiece").value = "auto";
+    updateMasterpieceFields();
     $("cfgDepthMode").value = data.state.calamity_extra ? "extra" : "normal";
     inferBase = null;
     inferNote = "";
@@ -1516,15 +1550,16 @@ async function applyManualMeta() {
   }
 }
 
-async function runFinishingTouches() {
+async function runFinishingTouches(skip = false) {
   const cur = currentEntry();
   if (!cur) return;
   try {
-    const data = await api("/api/finishing_touches", "POST", { state: cur.state });
+    const state = skip ? cur.prediction.branches.find(b => b.choice === null).next_state : cur.state;
+    const data = await api("/api/finishing_touches", "POST", { state });
     if (currentEntry() !== cur) return;
     HISTORY = HISTORY.slice(0, HIST_IDX + 1);
     const info = data.result;
-    HISTORY.push({ label: info.success ? "点睛成功" : "点睛失败", state: data.state, prediction: data.prediction });
+    HISTORY.push({ label: (skip ? "跳过+" : "") + (info.success ? "点睛成功" : "点睛失败"), state: data.state, prediction: data.prediction });
     HIST_IDX = HISTORY.length - 1;
     renderSim();
     showMsg(info.success ? `R${info.new_rarity} · ${info.grace_name}` : "画龙点睛未成功", info.success ? "ok" : "warn");
@@ -1598,8 +1633,10 @@ function renderSim() {
     const ft = pred.finishing_touches;
     $("ftBox").innerHTML = `
       <div class="notice ${ft.success ? 'ok' : 'warn'}" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px">
-        <span><b>画龙点睛</b>：本轮${ft.success ? '将成功' : '不会成功'}</span>
-        <button class="small" onclick="runFinishingTouches()">执行画龙点睛</button>
+        <span><b>画龙点睛</b>（已失败 ${ft.pity} 次） 本轮${ft.success ? '将成功' : '不会成功'}</span>
+        ${st.rarity === 4 && st.slots.length < 6 ? '<span>请先按「首通揭秘后」载入，再点睛。</span>' : `
+        <button class="small" onclick="runFinishingTouches(true)">跳过本轮并点睛</button>
+        <button class="small" onclick="runFinishingTouches()">仅点睛（不推进洗练）</button>`}
       </div>
     `;
   } else {

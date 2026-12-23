@@ -215,8 +215,46 @@ def main():
                 painted |= result["applied_branch"]["painting_effect"] is not None
             assert painted
             api("recalc", state=dict(result["state"], counter=65535))
+        # PC 3.00.01 scroll-painting-and-rarity §3.3–3.4. Boundary rolls
+        # 998/999 with and without the seven promotion shuffle draws.
+        for seed, hit in [(805317065, True), (805311075, True),
+                          (805317807, False), (805435327, False)]:
+            for revision in (1, 2):
+                slots = api("init", seed=seed, rarity=3, revision=revision)["state"]["slots"]
+                assert len(slots) == 4 + hit and slots[-1]["placeholder"] == hit
+        assert api("init", seed=957651848, rarity=4)["state"]["slots"][4]["placeholder"]
+        assert api("init", seed=957651848, rarity=4, revision=1)["state"]["slots"][4]["grace"]
+        assert api("init", seed=805363025, rarity=4)["state"]["slots"][4]["grace"]
+        forced = api("init", seed=805363025, rarity=4, masterpiece="yes")["state"]["slots"]
+        assert len(forced) == 6 and forced[4]["placeholder"]
+        assert api("init", seed=957651848, rarity=4, masterpiece="no")["state"]["slots"][4]["grace"]
+
+        # Deep Calamity, guide bit preserved. Skip once per finishing attempt.
+        drop = dict(seed=1070826639, rarity=4, calamity_extra=True)
+        fresh = api("init", **drop, stage_mode="stage_one")
+        assert not fresh["prediction"]["painting"]["eligible"]
+        slots = fresh["state"]["slots"]
+        assert len(slots) == 5 and slots[4]["effect_id"] == 1
+        state = api("init", **drop)["state"]
+        assert state["rarity"] == 4 and state["slots"][1]["special_slot"]
+        assert [(x["effect_id"], x["roll"]) for x in state["slots"]] == [
+            (46611, 95), (35802, 94), (64974, 81), (40610, 90), (1, 0), (52762, 97)]
+        for success in (False, True):
+            state = api("step", state=state, choice=None)["state"]
+            result = api("finishing_touches", state=state)
+            assert result["result"]["success"] == success
+            state = result["state"]
+            if not success:
+                assert state["slots"][4]["roll"] == 1
+        assert state["rarity"] == 5 and state["slots"][-1]["grace"]
+        state = api("step", state=state, choice=None)["state"]
+        assert state["counter"] == 3 and state["painting_done"]
+        assert [(x["effect_id"], x["roll"]) for x in state["slots"]] == [
+            (46611, 95), (35802, 94), (64974, 92), (40610, 91),
+            (52762, 97), (42813, 95), (20120, 0)]
+
         for seed in (0, 42, 12345):
-            s = api("init", seed=seed, rarity=3)["state"]
+            s = api("init", seed=seed, rarity=3, masterpiece="yes")["state"]
             api("finishing_touches", state=s)
             slots = [dict(x, roll=100) if x["placeholder"] else x for x in s["slots"]]
             api("finishing_touches", state=dict(s, slots=slots, rarity=4))

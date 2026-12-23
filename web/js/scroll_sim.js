@@ -320,7 +320,7 @@
       const [key, cat, val] = this.normalize_slot(id, roll, value_level(g, level));
       return new SlotState(key, id, val, roll, cat | (index === 0 ? 64 : 0), extra | this.effects[id].raw_row[26] >> 1 & 4, slot_flag);
     }
-    stage_generate(item_id, raw, g, level, revision = 2, calamity_extra = false) {
+    stage_generate(item_id, raw, g, level, revision = 2, calamity_extra = false, masterpiece = "auto") {
       revision = revision || 2;
       const ng = this.item(item_id).playthrough,
         seed = assembly_seed(item_id, raw, calamity_extra),
@@ -348,8 +348,8 @@
       const slots = [],
         caps = this.capacities(g),
         prior = [];
-      // The discarded last draw still consumes RNG when a grace occupies the last slot.
-      for (let i = 0; i < n; i++) {
+      // Occupied Grace slots consume no random effect or roll draws.
+      for (let i = 0; i < n - start; i++) {
         const reqSpecial = item_id === CALAMITY && i === 1;
         const select = star => this._get_fast_candidates(item_id, g, 59, [star, reqSpecial]).filter(c => caps[c.category] > 0 && !prior.some(p => this.conflict(p, c))).map(c => [c.id, c.weight]);
         let pool = select(stars.has(i));
@@ -360,10 +360,17 @@
           e = this.effects[id];
         prior.push(e);
         caps[e.category]--;
-        if (i < n - start) slots.push(this._make_slot(id, roll, g, level, i, 0, Number(reqSpecial)));
+        slots.push(this._make_slot(id, roll, g, level, i, 0, Number(reqSpecial)));
       }
-      if (start) slots.push(this._make_slot(grace, 0, g, level, slots.length, 2));
-      if (g === 3) slots.push(new SlotState(0, 1, 0, 0, 0, 132));
+      const eligible = g === 3 || (g === 4 && revision > 1 && start);
+      if (!["auto", "yes", "no"].includes(masterpiece) || (masterpiece === "yes" && !eligible))
+        throw Error("未完成的杰作仅适用于 R3 或 DLC2 的 R4 绘卷。");
+      if (eligible && masterpiece === "auto") {
+        const threshold = int(f(f(this.param(0xd254) * f(.01)) * 10000));
+        masterpiece = rng.index(10000) < threshold ? "yes" : "no";
+      }
+      if (masterpiece === "yes") slots.push(this._make_slot(1, 0, g, level, slots.length, 128));
+      else if (start) slots.push(this._make_slot(grace, 0, g, level, slots.length, 2));
       return new ScrollState({
         item_id,
         seed,
@@ -411,13 +418,14 @@
       if (category) rng.high_word();
       return this._make_slot(draw_weighted(pool, rng), this.roll(g, rng), g, s.level, target, 0, s.slots[target]?.slot_flag ?? 0);
     }
-    _alternatives(s, counter, first) {
+    _alternatives(s, counter, first, reveal = true) {
+      const masterpiece = first && s.slots.some(x => x.is_placeholder);
       const prior = [],
         offers = [];
       for (const [i, x] of s.slots.entries()) {
         if (x.is_locked || x.is_grace || x.is_placeholder) continue;
-        const cand = this.replace_slot(s, i, counter, prior, true, s.rarity, !first);
-        if (first && cand.is_star) return [[i, cand]];
+        const cand = this.replace_slot(s, i, counter, prior, reveal, s.rarity, !first || masterpiece);
+        if (first && cand.is_star && !(masterpiece && x.is_star)) return [[i, cand]];
         offers.push([i, cand]);
         prior.push(cand.group_key);
       }
@@ -427,14 +435,17 @@
       if (s.rarity !== 4) return s;
       const slots = s.slots.slice();
       for (const [i, x] of this._alternatives(s, 0, true)) slots[i] = x;
-      if (slots.length < 6 && slots.some(x => x.is_placeholder)) slots.push(this.replace_slot(s.with({
-        slots
-      }), slots.length, 0, [], false, 5));
+      if (slots.length < 6 && slots.some(x => x.is_placeholder)) {
+        const tmp = s.with({slots, rarity: 5});
+        const prior = this._alternatives(tmp, 0, false, false).map(([, x]) => x.group_key);
+        slots.push(this.replace_slot(tmp, slots.length, 0, prior, false));
+      }
       return s.with({
         slots
       });
     }
     painting_eligible(s) {
+      if (s.rarity === 4 && s.slots.some(x => x.is_placeholder)) return false;
       return s.slots.length < 7 && !(s.flags & 0x20000000) && s.slots.length < this.stage_count(s.rarity) + Number(s.rarity >= 4);
     }
     ticket(seed, pity, keys) {
@@ -485,7 +496,8 @@
         d = s.seed & MASK;
       const grace_id = draw_weighted(this.grace_pool(s.item_id, rarity, grace_mask(s.item_id, s.seed)), new Stream(d)),
         eff = this.effects[grace_id];
-      slots[i] = new SlotState(eff.group_key, grace_id, 0, 0, 0, 130);
+      slots.splice(i, 1);
+      slots.push(this._make_slot(grace_id, 0, rarity, s.level, slots.length, 130));
       if (rarity >= 5) {
         const rng = new Stream((5 + d << 16) + 5 + (d >>> 16));
         slots.forEach((x, j) => {

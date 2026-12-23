@@ -62,7 +62,7 @@
           const raw = String(b.seed ?? 0).trim();
           if (!/^(?:[+-]?\d+|0x[0-9a-f]+)$/i.test(raw)) throw Error("无效的绘卷种子");
           const seed = Number(BigInt.asUintN(32, BigInt(raw)));
-          let s = e.stage_generate(Number(b.item_id ?? 0xd523), seed, Number(b.rarity ?? 5), Math.max(1, Math.min(200, Math.trunc(b.level ?? 200))), Number(b.revision ?? 2), !!(b.calamity_extra ?? true));
+          let s = e.stage_generate(Number(b.item_id ?? 0xd523), seed, Number(b.rarity ?? 5), Math.max(1, Math.min(200, Math.trunc(b.level ?? 200))), Number(b.revision ?? 2), !!(b.calamity_extra ?? true), b.masterpiece ?? "auto");
           if ((b.stage_mode ?? "finalized") === "finalized") s = e.finalize_first_clear(s);
           return predict(s);
         }
