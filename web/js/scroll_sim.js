@@ -437,7 +437,7 @@
       const [key, cat, val] = this.normalize_slot(id, roll, value_level(g, level));
       return new SlotState(key, id, val, roll, cat | (index === 0 ? 64 : 0), extra | this.rows[id].starBit, slot_flag);
     }
-    stage_generate(item_id, raw, g, level, revision = 2, calamity_extra = false, masterpiece = "auto") {
+    stage_generate(item_id, raw, g, level, revision = 2, calamity_extra = false, masterpiece = "auto", promotionDraws = null) {
       revision = revision || 2;
       const ng = this.item(item_id).playthrough,
         seed = assembly_seed(item_id, raw, calamity_extra),
@@ -454,6 +454,10 @@
         stars = new Set();
       let promo = 0;
       for (let i = 0; i < trials; i++) if (rng.index(10000) < int(f(chance * 100))) promo++;
+      // Explicit replay variants are used only by PS calibration. A single
+      // extra draw probes slot 1, without assuming which slot gets a star.
+      if (promotionDraws === 1) rng.high_word();
+      if (promotionDraws != null) promo = Number(promotionDraws === 7);
       if (promo && ng >= 3) {
         const order = [0, 1, 2, 3, 4, 5, 6];
         for (let i = 0; i < 7; i++) {
@@ -619,6 +623,10 @@
       const {draw, threshold} = this.finishing_touches_ticket(s.seed, pity);
       return draw < threshold && !this.grace_pool(s.item_id, 5, grace_mask(s.item_id, s.seed)).length;
     }
+    finishingRollStream(seed) {
+      const d = seed & MASK;
+      return new Stream((5 + d << 16) + 5 + (d >>> 16));
+    }
     apply_finishing_touches(s) {
       const slots = s.slots.slice(),
         i = slots.findIndex(x => x.is_placeholder);
@@ -655,7 +663,7 @@
       slots.splice(i, 1);
       slots.push(this._make_slot(grace_id, 0, rarity, s.level, slots.length, 130));
       if (rarity >= 5) {
-        const rng = new Stream((5 + d << 16) + 5 + (d >>> 16));
+        const rng = this.finishingRollStream(s.seed);
         slots.forEach((x, j) => {
           if (x.is_grace || x.effect_id === 0xffffffff) return;
           const roll = this.roll(5, rng);

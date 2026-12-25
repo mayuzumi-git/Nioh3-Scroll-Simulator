@@ -5,7 +5,7 @@ require("./web/data/scroll_data.js");
 for (const script of ["scroll_sim","planner","counter_infer","ps_calibration","local_api"])
   require("./web/js/" + script);
 const e = new Nioh3.ScrollEngine();
-let workerRequest;
+let workerRequest, correctedRequest;
 async function checkWorker(body) {
   // Run the actual classic worker entry point with the browser messaging
   // primitives adapted to a Node worker thread.
@@ -32,6 +32,9 @@ async function checkWorker(body) {
     assert.equal(reply.id,2);
     assert.deepEqual(reply.result.matches.map(m=>m.counter),[5]);
     assert.deepEqual(reply.result.matches,(await Nioh3.request(path,body)).matches);
+    worker.postMessage({id:3,path,body:correctedRequest});
+    const [corrected] = await once(worker,"message");
+    assert.deepEqual(corrected.result.matches, Nioh3.calibrate(e,correctedRequest).matches);
   } finally {
     await worker.terminate();
   }
@@ -210,6 +213,8 @@ for (const [seed,g,level,fixed,slots,expected] of [
     return rows;
   }
   const args = {origin:"transfer",same_mode:"all",fixed_value:fixed,rows:input(first),max_counter:0};
+  const repaired = run(loaded,first,[],{...args,fixed_override:{name:p.fixed,value:fixed}});
+  assert.ok(repaired.matches.some(m=>m.state.slots[0].roll===first.slots[0].roll));
   const auto = run(loaded,first,[],{rows:flexRows(first),origin:"auto",fixed:p.fixed,max_counter:0});
   assert.ok(auto.matches.some(m=>m.origin==="transfer" && m.counter===0));
   if (g===4) {
@@ -447,6 +452,66 @@ for (const [seed,g,level,fixed,slots,expected] of [
   assert.throws(() => Nioh3.calibrate(e, {
     base_state: base(332968808, 4, "no").to_dict(e), rows: gapped, flexible: true, rounds: [], max_counter: 5
   }), /槽位 5 当前词条不能为空/);
+}
+
+// PC counter-zero observations. All slots, including the guide, must be recoverable.
+for (const [seed,g,level,extra,ids,rolls] of [
+  [318355534,3,188,false,[0xd495,0xc21e,0x2cb2,0xcc9f],[70,74,81,83]],
+  [1022506807,4,190,true,[0x28c4,0x8bda,0x9a3d,0xae5a,0xe8eb],[82,92,82,90,0]]
+]) {
+  const normal = e.finalize_first_clear(e.stage_generate(0xd523,seed,g,level,2,extra,"no"));
+  const actual = normal.with({slots:ids.map((id,i) =>
+    e._make_slot(id,rolls[i],g,level,i,i===4 ? 2 : 0,+(i===1)))});
+  const fixed = actual.to_dict(e).slots[0];
+  assert.notEqual(normal.slots[0].effect_id, fixed.effect_id);
+  const correction = {name:fixed.name,value:fixed.value};
+  const trials = Nioh3.fixedTrials(e,normal,correction);
+  assert.deepEqual(trials.map(t=>t.draws),[7]);
+  assert.deepEqual(trials[0].base.slots,actual.slots);
+  const result = run(normal,actual,[],{rows:flexRows(actual),max_counter:0,
+    origin:"seed",fixed_override:correction});
+  assert.deepEqual(result.matches[0].state.slots,actual.to_dict(e).slots);
+}
+
+// PS screenshot. Offers and hidden rolls are synthetic, not player observations.
+{
+  const s = e.stage_generate(0xd523,826881080,5,190,2,true);
+  const original = s.to_dict(e);
+  const correction = {name:"一难的解除时间延长",value:"蓝 +13.7%"};
+  assert.equal(original.slots[0].effect_id,0x1f63);
+  assert.deepEqual(Nioh3.fixedTrials(e,s,correction),[{draws:1,base:null}]);
+  const finish = Nioh3.psOrigins(e,s).find(p=>p.id==="finish");
+  const finished = Nioh3.parseValue(correction.value,Nioh3.fixedOptions(e,finish,correction.name));
+  assert.deepEqual([...new Set(finished.flatMap(o=>o.candidates.map(c=>c.roll)))],[96]);
+  const noStar = e.stage_generate(0xd523,826881080,5,190,2,true,"no",0);
+  assert.ok(Nioh3.fixedTrials(e,s,{name:noStar.to_dict(e).slots[0].name}).some(t=>t.draws===0));
+  for (const roll of [95,96]) {
+    const pairs = [[0x774f,roll],[0xcf2b,94],[0xe618,95],[0xdff0,95],[0xf9be,96],[0xc731,91]];
+    const slots = pairs.map(([id,r],i)=>e._make_slot(id,r,5,190,i,0,+(i===1)));
+    const observed = s.with({slots:[...slots,s.slots.at(-1)],counter:4,flags:0x20000000});
+    const input = flexRows(observed);
+    for (const i of [2,5]) input[i].value = slots[i].value;
+    const body = {base_state:original,origin:"seed",fixed_override:correction,
+      rows:input,flexible:true,max_counter:5};
+    const result = Nioh3.calibrate(e,body);
+    assert.ok(result.confirmed_unique);
+    assert.equal(result.matches[0].counter,4);
+    assert.deepEqual(result.matches[0].state.slots,observed.to_dict(e).slots);
+    const next = skip(observed);
+    const replay = Nioh3.calibrate(e,{...body,rounds:[{names:names(next)}]});
+    assert.equal(replay.matches[0].counter,5);
+    assert.deepEqual(replay.matches[0].state.slots,next.to_dict(e).slots);
+    correctedRequest = body;
+  }
+  const check = fixed_override=>Nioh3.calibrate(e,{...correctedRequest,fixed_override});
+  for (const name of ["","通往修罗道的指引","牛头天王的恩宠","未完成的杰作"])
+    assert.throws(()=>check({name}),/槽位 1/);
+  assert.throws(()=>check({...correction,value:"绿 +13.7%"}),/数值或颜色/);
+  assert.throws(()=>check({name:"体力"}),/重复或互斥/);
+  assert.throws(()=>Nioh3.calibrate(e,{...correctedRequest,rows:correctedRequest.rows.map(
+    (r,i)=>i ? r : {...r,cand_name:"体力"})}),/固定槽/);
+  assert.deepEqual(s.to_dict(e),original);
+  assert.deepEqual(e.stage_generate(0xd523,826881080,5,190,2,true).to_dict(e),original);
 }
 
 checkWorker(workerRequest).then(() => console.log("PS calibration and worker checks passed"))

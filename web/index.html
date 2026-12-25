@@ -389,7 +389,9 @@
   .infer-line input[aria-invalid=true], #inferModal input[aria-invalid=true] { border-color: var(--red); }
   .infer-line .infer-same { grid-column: 2 / -1; font-size: 12px; }
   .infer-line input[type=checkbox] { width: auto; }
-  .infer-fixed select { margin-left: 8px; width: auto; }
+  .infer-fixed select { width: auto; max-width: 100%; }
+  .infer-fixed, .fixed-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+  .fixed-actions { font-size: 12px; color: var(--muted); }
   .infer-fixed { grid-column: 2 / -1; font-size: 13px; color: var(--muted); }
   .infer-head, .infer-label { color: var(--muted); font-size: 12px; }
   .infer-label { display: none; }
@@ -719,7 +721,7 @@
 
 <dialog id="inferModal" class="modal-dialog" aria-labelledby="inferTitle">
   <div class="modal-head">
-    <h2 id="inferTitle">PS5 · 连续校准 <span class="help-tip" tabindex="0" data-tip="槽 1 固定，槽 2～7 均可自由填写当前词条（含恩宠与未完成的杰作）；4～6 条词条的绘卷请将末尾留空。数值与颜色均可选填，至少填第一个可洗槽的本轮候选。未添画时初始保底按 0 估算。">?</span></h2>
+    <h2 id="inferTitle">PS5 · 连续校准 <span class="help-tip" tabindex="0" data-tip="槽 1 不可洗。与实机不符时点「修正」，填写实际名称，可选颜色和数值。槽 2～7 均可自由填写当前词条（含恩宠与未完成的杰作）；4～6 条词条的绘卷请将末尾留空。数值与颜色均可选填，至少填第一个可洗槽的本轮候选。未添画时初始保底按 0 估算。">?</span></h2>
     <button class="small" type="button" onclick="$('inferModal').close()">关闭</button>
   </div>
   <div id="inferMeta" class="kv-strip"></div>
@@ -1117,7 +1119,8 @@ function openNames(input, filter = "") {
   const index = input.closest("[data-index]")?.dataset.index;
   const isSpecial = index === "1" && !!inferBase.slots[1]?.special_slot;
   const initial = index !== "" && index != null ? inferBase.slots[Number(index)] : null;
-  const names = META.effect_catalog.filter(x => !!x.special === isSpecial).map(x => x.name);
+  const names = input.id === "fixedName" ? input.fixedNames :
+    META.effect_catalog.filter(x => !!x.special === isSpecial).map(x => x.name);
   if (input.name === "effect_name") {
     if (initial && !initial.grace && !initial.placeholder && !names.includes(initial.name)) names.unshift(initial.name);
     const originGraces = [...new Set(paths.map(p => p.grace).filter(Boolean))];
@@ -1127,7 +1130,8 @@ function openNames(input, filter = "") {
     if (!names.includes(PLACEHOLDER_NAME)) names.push(PLACEHOLDER_NAME);
   }
   const choices = input.name === "value" ? valueChoices(input, filter) :
-    names.filter(name => name.includes(filter.trim()));
+    names.filter(name => name.includes(filter.trim()) || input.id === "fixedName" &&
+      name.replaceAll("的", "").includes(filter.trim().replaceAll("的", "")));
   if (!choices.length || (filter && choices.length === 1 && choices[0] === filter)) return;
   nameList.dataset.filtered = filter ? "yes" : "no";
   nameInput = input;
@@ -1322,10 +1326,16 @@ function refreshValues(visible) {
   }
 }
 
+function fixedCorrection() {
+  return $("inferFixed").value === "manual" ?
+    {name: $("fixedName").value.trim(), value: $("fixedValue").value.trim()} : null;
+}
+
 function showOrigins() {
+  const correction = fixedCorrection();
   const baseChoices = paths.filter(p =>
     ($("inferOrigin").value === "auto" || p.id === $("inferOrigin").value) &&
-    (!$("inferFixed").value || p.fixed === $("inferFixed").value));
+    (correction || !$("inferFixed").value || p.fixed === $("inferFixed").value));
   const rowGrace = enteredGraceFromRows();
   const graceMatched = rowGrace ? baseChoices.filter(p => p.grace === rowGrace) : [];
   const choices = graceMatched.length ? graceMatched : baseChoices;
@@ -1350,8 +1360,29 @@ function showOrigins() {
   }
   $("prefill").disabled = !choices.length || !!$("inferNext").childElementCount;
   const visible = choices.length ? choices : paths;
-  const fixedEl = $("inferRows").firstElementChild?.querySelector(".infer-fixed");
+  let fillChoices = choices;
+  const row = $("inferRows").firstElementChild;
+  const fixedEl = row?.querySelector(".infer-fixed");
   if (fixedEl) {
+    fixedEl.hidden = !!correction;
+    for (const el of row.querySelectorAll(".fixed-edit")) el.hidden = !correction;
+    if (correction) {
+      const e = Nioh3.engine;
+      $("fixedName").fixedNames = [...new Set(visible.flatMap(p =>
+        Nioh3.fixedPool(e,p).map(x => x.name)))].sort((a,b) => a.localeCompare(b, "zh-CN"));
+      const options = $("fixedValue").optionsList = visible.flatMap(p =>
+        Nioh3.fixedOptions(e,p,correction.name));
+      const hits = Nioh3.parseValue(correction.value, options);
+      const rolls = new Set(hits.flatMap(o => o.candidates.map(c => c.roll)));
+      const seedPath = visible.find(p => p.id === "seed");
+      const trials = hits.length && seedPath ? Nioh3.fixedTrials(e,seedPath.base,correction) : [];
+      const hint = trials.length === 1 && trials[0].draws === 1 ? " · 单次抽取待验证" : "";
+      const count = rolls.size <= 3 ? "分位 " + [...rolls].sort((a,b) => a-b).join(" / ") : rolls.size + " 种分位";
+      $("fixedHint").textContent = rolls.size ? count + hint : "固定不可洗";
+      // Never fill other slots from the rejected preview or the tentative one-draw case.
+      fillChoices = trials.length === 1 && trials[0].base ? trials : [];
+      $("prefill").disabled = !fillChoices.length || !!$("inferNext").childElementCount;
+    }
     const fixedNames = [...new Set(visible.map(p => p.fixed))];
     fixedEl.querySelector(".fixed-name").textContent = fixedNames.join(" / ");
     refreshValues(visible);
@@ -1369,7 +1400,7 @@ function showOrigins() {
     for (let i = 1; i < rows.length; i++) {
       const field = rows[i].querySelector('[name="effect_name"]');
       if (!field || field.value.trim()) continue;
-      const names = choices.map(p => slotName(p, i));
+      const names = fillChoices.map(p => slotName(p, i));
       if (names[0] && new Set(names).size === 1) {
         const name = names[0];
         if (GRACE_NAMES.has(name) && hasGrace) continue;
@@ -1382,7 +1413,7 @@ function showOrigins() {
     syncInferRowStates();
     showOrigins();
     resetInference();
-    $("inferStatus").textContent = "已补全初始词条";
+    $("inferStatus").textContent = correction ? "已按修正后的推测补全，请与实机逐槽核对。" : "已补全初始词条";
   };
 }
 
@@ -1529,7 +1560,25 @@ function inferRow(slotIndex) {
   if (slotIndex === 0) {
     const fixedName = inferBase.slots[0]?.name || "";
     el.insertAdjacentHTML("beforeend", `<div class="infer-fixed"><span class="badge badge-blue">固定</span> <span class="fixed-name">${esc(fixedName)}</span>
-      <select id="inferFixedValue" aria-label="槽位 1 固定数值"></select></div>`);
+      <select id="inferFixedValue" aria-label="槽位 1 固定数值"></select>
+      <button type="button" class="small" id="editFixed">修正</button></div>
+      <label class="fixed-edit" hidden><span class="infer-label">实机固定词条</span>
+        <input id="fixedName" name="fixed_name" data-label="实机固定词条" data-names placeholder="选择实机固定词条"></label>
+      <label class="fixed-edit" hidden><span class="infer-label">数值 / 颜色（选填）</span>
+        <input id="fixedValue" name="value" data-label="固定数值 / 颜色" data-names placeholder="数值 / 颜色（选填）"></label>
+      <div class="fixed-edit fixed-actions" hidden><span id="fixedHint" aria-live="polite"></span>
+        <button type="button" class="small" id="resetFixed">恢复默认</button></div>`);
+    setupNames(el);
+    const toggle = manual => {
+      closeNames();
+      $("inferFixed").value = manual ? "manual" : "";
+      if (!manual) $("fixedName").value = $("fixedValue").value = "";
+      resetInference();
+      showOrigins();
+      $(manual ? "fixedName" : "editFixed").focus();
+    };
+    el.querySelector("#editFixed").onclick = () => toggle(true);
+    el.querySelector("#resetFixed").onclick = () => toggle(false);
   } else {
     const effPh = slotIndex === 1 && inferBase.slots[1]?.special_slot
       ? "当前指引 / 词条"
@@ -1568,7 +1617,7 @@ function openInference() {
       ...paths.map(p => new Option(p.label, p.id)));
     const fixedNames = [...new Set(paths.map(p => p.fixed).filter(Boolean))];
     $("inferFixed").replaceChildren(new Option("未核对", ""), ...fixedNames.map(n => new Option(n, n)));
-    $("inferFixed").disabled = !fixedNames.length;
+    $("inferFixed").add(new Option("手动修正槽 1", "manual"));
     $("inferRows").replaceChildren(...Array.from({length: 7}, (_, i) => inferRow(i)));
     numberInferRows();
     showOrigins();
@@ -1586,7 +1635,8 @@ function inferError(message, field) {
   }
 }
 
-$("inferForm").addEventListener("input", () => {
+$("inferForm").addEventListener("input", event => {
+  if (event.target.id === "fixedName") $("fixedValue").value = "";
   syncInferRowStates();
   resetInference();
   showOrigins();
@@ -1601,6 +1651,13 @@ $("inferForm").addEventListener("submit", async event => {
   syncInferRowStates();
   const rowEls = [...$("inferRows").children];
 
+  const correction = fixedCorrection();
+  if (correction) {
+    if (!$("fixedName").fixedNames.includes(correction.name))
+      return inferError("槽位 1 请选择实机固定词条。", $("fixedName"));
+    if (!Nioh3.parseValue(correction.value, $("fixedValue").optionsList).length)
+      return inferError("槽位 1 数值或颜色不符，请从列表选择或留空。", $("fixedValue"));
+  }
   const rawRows = rowEls.map((row, i) => {
     if (i === 0) return {fixed: true, effect_name: ""};
     const eff = row.querySelector('[name="effect_name"]')?.value.trim() || "";
@@ -1651,7 +1708,7 @@ $("inferForm").addEventListener("submit", async event => {
     // PS calibration always uses the bundled engine, including on the Python site.
     const r = await Nioh3.request("/api/ps_calibrate", {
       base_state: inferBase, rows, flexible: true, rounds, max_counter: $("inferMax").value.trim(),
-      origin: $("inferOrigin").value, fixed: $("inferFixed").value,
+      origin: $("inferOrigin").value, fixed: correction ? "" : $("inferFixed").value, fixed_override: correction,
       fixed_value: $("inferFixedValue").value, same_mode: $("inferMode").value
     });
     if (request !== inferRequest) return;
@@ -1668,7 +1725,8 @@ $("inferForm").addEventListener("submit", async event => {
     for (const m of r.matches) {
       const el = document.createElement("div");
       el.className = "row-actions infer-result";
-      el.innerHTML = `<b>${esc(m.label)} · 洗练 ${rounds.length ? m.original_counter + " → " : ""}${m.counter} 次</b>${m.ambiguous ? '<span>隐藏分位有多组</span>' : ''}<button type="button" class="small">${uncertain ? "试算此组" : "载入"}</button>`;
+      const fixedRoll = correction && !m.ambiguous ? " · 固定分位 " + m.state.slots[0].roll : "";
+      el.innerHTML = `<b>${esc(m.label)}${fixedRoll} · 洗练 ${rounds.length ? m.original_counter + " → " : ""}${m.counter} 次</b>${m.ambiguous ? '<span>隐藏分位有多组</span>' : ''}<button type="button" class="small">${uncertain ? "试算此组" : "载入"}</button>`;
       if (m.history?.length) {
         const path = document.createElement("span");
         path.textContent = "可达路径 · " + m.history.map(i => i == null ? "跳过" : "换槽 " + (i+1)).join(" → ");
@@ -1684,7 +1742,7 @@ $("inferForm").addEventListener("submit", async event => {
     const msg = error.message;
     const slot = msg.match(/^槽位 (\d+)/);
     const key = msg.includes("候选") ? "cand_name" : msg.includes("数值") ? "value" : "effect_name";
-    const field = slot?.[1] === "1" ? $("inferFixedValue") : slot ? $("inferRows").children[Number(slot[1])-1]?.querySelector(`[name="${key}"]`)
+    const field = slot?.[1] === "1" ? (correction ? $(key === "value" ? "fixedValue" : "fixedName") : $("inferFixedValue")) : slot ? $("inferRows").children[Number(slot[1])-1]?.querySelector(`[name="${key}"]`)
       : msg.includes("最大洗练次数") ? $("inferMax") : null;
     inferError(msg, field);
   } finally {

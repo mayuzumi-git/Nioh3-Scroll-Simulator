@@ -121,6 +121,66 @@
       display_value: Nioh3.formatValue(eff.value_format, x.value)};
   }
 
+  // Use the stage pool, not reroll candidates. Slot 1 can be a star,
+  // but never a guide, Grace or unfinished masterpiece.
+  function fixedPool(e, p) {
+    const s = p.base, g = s.rarity - Number(p.id !== "seed");
+    const stars = e.item(s.item_id).playthrough >= 3 ? [false, true] : [false];
+    return stars.flatMap(star => e._get_fast_candidates(s.item_id, g, 59, [star, false]));
+  }
+
+  function fixedOptions(e, p, name) {
+    const s = p.base, g = s.rarity;
+    const ids = new Set(fixedPool(e,p).filter(x => x.name === name).map(x => x.id));
+    if (!ids.size) return [];
+    if (p.id === "transfer")
+      return e.valueOptions(name, g-1, s.level, g-1, false, ids, s.slots[0]);
+    if (p.id !== "finish") return e.valueOptions(name, g, s.level, null, false, ids);
+    const inherited = e.valueOptions(name, g-1, s.level, null, false, ids);
+    if (g === 4) return inherited;
+    // R5 finishing only updates the value when the new roll beats the old one.
+    const boost = e.roll(5, e.finishingRollStream(s.seed));
+    const raised = e.valueOptions(name, g, s.level, null, false, ids);
+    for (const o of inherited) o.candidates = o.candidates.filter(c => c.roll >= boost);
+    for (const o of raised) o.candidates = o.candidates.filter(c => c.roll === boost);
+    return [...inherited, ...raised].filter(o => o.candidates.length);
+  }
+
+  function correctedSlots(e, p, correction) {
+    const options = fixedOptions(e, p, correction.name);
+    if (!options.length) throw Error("槽位 1 固定词条无效，请从列表选择。");
+    const groups = new Map();
+    for (const o of Nioh3.parseValue(correction.value, options)) {
+      for (const {effect_id, roll} of o.candidates) {
+        const slot = e._make_slot(effect_id, roll, p.base.rarity, p.base.level, 0);
+        slot.value = o.raw_value;
+        if (!groups.has(effect_id)) groups.set(effect_id, []);
+        const variants = groups.get(effect_id);
+        if (!variants.some(x => x.roll === roll && x.value === slot.value)) variants.push(slot);
+      }
+    }
+    if (!groups.size) throw Error("槽位 1 数值或颜色不符，请核对词条、等级和来源。");
+    return [...groups.values()];
+  }
+
+  // These are preview hints only. Never discard other legal rolls sharing
+  // the displayed value, or claim a generation route based on slot 1 alone.
+  function fixedTrials(e, s, correction) {
+    const steps = e.item(s.item_id).playthrough >= 3 ? [0, 7, 1] : [0];
+    return steps.flatMap(draws => {
+      const state = e.stage_generate(s.item_id, s.seed, s.rarity, s.level, s.revision,
+        s.calamity_extra, s.slots.some(x => x.is_placeholder) ? "yes" : "no", draws);
+      const first = state.slots[0];
+      if (e.effects[first.effect_id].name !== correction.name ||
+          !Nioh3.parseValue(correction.value, [fixedOption(e, {base:state})]).length) return [];
+      // A forced star was already present in both captured unrerolled
+      // scrolls. Do not apply the ordinary R4 reveal a second time.
+      const initial = draws === 7 && state.slots.some(x => x.is_star) &&
+        !state.slots.some(x => x.is_placeholder) ? state : e.finalize_first_clear(state);
+      return [{draws, base: draws === 1 ? null : initial}];
+    });
+  }
+
   function forward(e, p, parsed, limit, rounds, budget) {
     const {options, observed} = parsed;
     const allowed = options.map(v => new Set(v.flat().map(x => x.effect_id * 256 + x.roll)));
@@ -185,9 +245,11 @@
   function calibrate(e, body) {
     const start = performance.now();
     const matches = [], warnings = [];
+    const correction = body.fixed_override;
+    if (correction && !correction.name?.trim()) throw Error("槽位 1 请选择实机固定词条。");
     const candidates = origins(e, body.base_state).filter(p =>
       (!body.origin || body.origin === "auto" || body.origin === p.id) &&
-      (!body.fixed || body.fixed === p.fixed) && (!body.grace || body.grace === p.grace));
+      (correction || !body.fixed || body.fixed === p.fixed) && (!body.grace || body.grace === p.grace));
     if (!candidates.length) throw Error("固定词条和恩宠与所选来源不符，请核对种子、层数和稀有度。");
     const rowGrace = !body.grace ? enteredGrace(e, body.rows) : "";
     let paths = candidates;
@@ -201,7 +263,7 @@
           warnings.push("实机恩宠「" + rowGrace + "」与种子默认推算（" + expected.join(" / ") + "）不一致，已按实机恩宠核对。");
       }
     }
-    if (body.fixed_value != null && String(body.fixed_value).trim()) {
+    if (!correction && body.fixed_value != null && String(body.fixed_value).trim()) {
       paths = paths.filter(p => {
         if (Nioh3.parseValue(body.fixed_value, [fixedOption(e,p)]).length) return true;
         if (p.id !== "transfer") return false;
@@ -219,7 +281,7 @@
     let truncated = false, partial = false, searchedLayer = null;
     function record(p, hits, method) {
       for (const m of hits) {
-        if (p.fill && m.state.slots.length >= 6 && !m.state.slots[4].grace) {
+        if (!correction && p.fill && m.state.slots.length >= 6 && !m.state.slots[4].grace) {
           const fifth = m.state.slots[4];
           const fill = p.fill;
           if (fifth.effect_id !== fill.effect_id || fifth.roll !== fill.roll || fifth.value !== fill.value) {
@@ -227,7 +289,8 @@
             if (!warnings.includes(note)) warnings.push(note);
           }
         }
-        matches.push({...m, origin:p.id, label:p.label, method});
+        const label = correction ? p.label + " · 槽 1 已修正" : p.label;
+        matches.push({...m, origin:p.id, label, method});
       }
     }
     function failed(p, err) {
@@ -237,16 +300,23 @@
     }
     for (const p of paths) {
       try {
-        const parsed = Nioh3.parseRows(e, p.base, body.rows, p.id, !!body.flexible, mode);
+        const fixed = correction && correctedSlots(e, p, correction);
+        let sameMode = mode;
+        if (correction) {
+          const trials = p.id === "seed" ? fixedTrials(e, p.base, correction) : [];
+          if (trials.length === 1 && trials[0].base) p.base = trials[0].base;
+          else if (mode === "auto") sameMode = "all";
+        }
+        const parsed = Nioh3.parseRows(e, p.base, body.rows, p.id, !!body.flexible, sameMode, fixed);
         partial ||= !!parsed.locked.size;
-        if (limit <= 5 && p.start && (!rowGrace || rowGrace === p.grace)) {
+        if (!correction && limit <= 5 && p.start && (!rowGrace || rowGrace === p.grace)) {
           const hits = forward(e, p, parsed, limit, rounds, 20000);
           if (hits) {
             record(p, hits, "forward");
             continue;
           }
         }
-        reverse.push({origin:p.id, rounds, parsed, p, budget:{work:40000000, checks:30000}});
+        reverse.push({origin:p.id, rounds, parsed, p, corrected:!!correction, budget:{work:40000000, checks:30000}});
       } catch (err) { failed(p, err); }
     }
     const layers = Math.max(0, ...reverse.map(x => x.parsed.optional.size));
@@ -277,5 +347,5 @@
       confirmed_unique: complete && matches.length === 1 && !matches[0].ambiguous,
       elapsed_ms: Nioh3.elapsed(start)};
   }
-  Object.assign(Nioh3, {psOrigins: origins, replayPS: replay, fixedOption, calibrate});
+  Object.assign(Nioh3, {psOrigins: origins, replayPS: replay, fixedOption, fixedPool, fixedOptions, fixedTrials, calibrate});
 })();

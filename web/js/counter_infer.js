@@ -25,7 +25,7 @@
     return !clean(r.effect_name) && !clean(r.cand_name) &&
       (r.value == null || clean(r.value) === "") && (r.cand_value == null || clean(r.cand_value) === "");
   }
-  function parseRows(e, base, rawRows, origin, flexible = false, mode = "manual") {
+  function parseRows(e, base, rawRows, origin, flexible = false, mode = "manual", fixedSlots = null) {
     const g = base.rarity;
     if (![3, 4, 5].includes(g) || !base.slots.length || base.slots.length > 7) throw Error("请先载入有效的绘卷。");
     if (!Array.isArray(rawRows) || rawRows.length > 7 || rawRows.some(x => !x || typeof x !== "object" || Array.isArray(x))) throw Error("请按顺序填写绘卷槽位。");
@@ -139,6 +139,10 @@
       if (kinds && kinds[i] === "placeholder") {
         if (cand || cv !== null) throw Error(label + " 是未完成的杰作，不能填写候选词条。");
         return [[original]];
+      }
+      if (i === 0 && fixedSlots) {
+        if (cand || cv !== null) throw Error("槽位 1 是固定槽，不能填写候选词条。");
+        return fixedSlots;
       }
       if (original && !initial.rerollable) {
         if (cand || cv !== null || name && name !== initial.name || value !== null && value !== original.value) throw Error(label + " 是固定槽，请核对绘卷参数。");
@@ -303,7 +307,9 @@
     // A transfer may have inherited changed slots before the current
     // counter began. Do not infer a minimum from those replacements.
     // Grace and placeholder slots are never rerolled, so exclude them too.
-    const counted = i => order[i] !== null && order[i] >= 0 && ps?.origin !== "transfer" &&
+    // The original generation may differ in every slot. A discrepancy
+    // against that preview is not evidence of a reroll after correction.
+    const counted = i => !ps?.corrected && order[i] !== null && order[i] >= 0 && ps?.origin !== "transfer" &&
       !base.slots[order[i]].is_grace && !base.slots[order[i]].is_placeholder;
     const minimum = Math.max(+added, options.filter((v, i) => counted(i) && !v.some(xs => xs.some(x => same(x, base.slots[order[i]])))).length);
     const combos = options.reduce((a, v) => a * v.reduce((n, x) => n + x.length, 0), 1);
@@ -317,6 +323,8 @@
     for (const variant of product(domains)) {
       if (minimum > limit || truncated) break;
       if (variant.filter((xs,i) => counted(i) && xs.every(x => changed(x,i))).length > limit) continue;
+      if (ps?.corrected && variant.slice(1).some(([x]) =>
+          !x.is_grace && !x.is_placeholder && e.conflict(variant[0][0], x))) continue;
       const template = base.with({
         slots: variant.map(v => v[0]),
         flags: (base.flags | (added ? 0x20000000 : 0)) >>> 0
