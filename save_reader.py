@@ -32,6 +32,7 @@ SCROLL_REGION_BYTES = SCROLL_SLOT_COUNT * SCROLL_RECORD_BYTES  # 92800
 SCROLL_START_LEGACY = 0x176CCE
 SCROLL_START_PC30001 = 0x176F6E
 PC30001_REVISION = 0x03000001
+PC30101_REVISION = 0x03010001
 PC30001_SCROLL_TAG = 0xD73A7C7F
 
 KNOWN_SCROLL_ITEMS = {0x1E82, 0x516D, 0xE604, 0xDD82, 0xD523}
@@ -358,7 +359,7 @@ def _extract_scroll_region(raw: bytes) -> Tuple[str, int, bytes]:
     if hdr_rev != body_rev:
         raise ValueError(f"存档版本号不一致：header=0x{hdr_rev:08X}, body=0x{body_rev:08X}")
 
-    if hdr_rev == PC30001_REVISION:
+    if hdr_rev in (PC30001_REVISION, PC30101_REVISION):
         layout_name = "PC 3.x (DLC2)"
         scroll_start = SCROLL_START_PC30001
         region_with_hdr = get_region(scroll_start - 12, scroll_start + SCROLL_REGION_BYTES)

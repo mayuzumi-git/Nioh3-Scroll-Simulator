@@ -88,6 +88,9 @@ def _parse_rows(engine, base, rows):
                     slot = replace(original, value=slot.value, roll=roll)
                 if value is None or slot.value == value:
                     slots.append(slot)
+            # A saved value can predate a balance patch (e.g. green Life in 3.01.01).
+            if same_name and original.effect_id == eid and value == original.value and original not in slots:
+                slots.insert(0, original)
             if slots:
                 variants.append(slots)
         if not variants:

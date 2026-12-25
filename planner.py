@@ -495,6 +495,11 @@ def _target_values(engine: ScrollEngine, state: ScrollState, targets: Sequence[T
     return lower, maxima
 
 
+def _is_lower(slot, lower):
+    # A saved pre-3.01.01 green Life can be below the new base value of 400.
+    return slot.effect_id in lower or (slot.effect_id == 0xE618 and 0xA73D in lower and slot.value < 400)
+
+
 def _match_targets_on_state(slots, targets, lower):
     """Map each matched slot to its target, preferring the stronger version."""
     matched = {}
@@ -504,7 +509,7 @@ def _match_targets_on_state(slots, targets, lower):
         for i, slot in enumerate(slots):
             if slot.effect_id not in t.effect_ids or slot.roll < t.min_roll or i in matched:
                 continue
-            rank = (slot.effect_id not in lower, slot.roll)
+            rank = (not _is_lower(slot, lower), slot.roll)
             if best is None or rank > best[0]:
                 best = (rank, i)
         if best is not None:
@@ -569,7 +574,7 @@ def plan_reroll_sequence(
             initial_state.item_id, initial_state.rarity, col, (False, True)))
     lower, maxima = _target_values(engine, initial_state, targets, available)
     initial, drops0, r0 = _match_targets_on_state(initial_state.slots, targets, lower)
-    forced = {t for i, t in initial.items() if initial_state.slots[i].effect_id in lower
+    forced = {t for i, t in initial.items() if _is_lower(initial_state.slots[i], lower)
               and (i in init_locked or initial_state.slots[i].is_locked)}
     min_drops = sum(t in forced or not ((t.effect_ids - lower) & available) for t in targets)
 
@@ -646,8 +651,8 @@ def plan_reroll_sequence(
                         old_s = st.slots[choice_idx]
                         new_s = next_st.slots[choice_idx]
                         target = matched[choice_idx]
-                        if old_s.effect_id not in lower and (
-                            new_s.effect_id not in target.effect_ids or new_s.effect_id in lower
+                        if not _is_lower(old_s, lower) and (
+                            new_s.effect_id not in target.effect_ids or _is_lower(new_s, lower)
                             or new_s.roll <= old_s.roll
                         ):
                             continue
@@ -723,7 +728,7 @@ def plan_reroll_sequence(
         return {
             "rounds": len(steps),
             "matched_count": len(found),
-            "downgraded": [t.label for i, t in found.items() if final_st.slots[i].effect_id in lower],
+            "downgraded": [t.label for i, t in found.items() if _is_lower(final_st.slots[i], lower)],
             "target_slots": [
                 {**final_st.slots[i].to_dict(i, engine), "max_value": maxima.get(t)}
                 for i, t in found.items()

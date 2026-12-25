@@ -13,7 +13,7 @@ import urllib.request
 from dataclasses import replace
 from pathlib import Path
 
-from archive_loader import load_game_data
+from archive_loader import PATCH_30101, PINNED_TABLES, _match_patch, load_game_data
 from counter_infer import infer_counter
 from planner import TargetSpec, build_effect_catalog, plan_reroll_sequence, scan_reachable, validate_targets
 from scroll_sim import (
@@ -47,6 +47,14 @@ def test_archive_and_hashes():
             if not v["match"]:
                 print(f"    MISMATCH: {k} -> {v['sha256']}")
     assert gd.exact_tables_match, "Pinned archive table SHA-256 mismatch!"
+    assert gd.table_version in ("3.00.01 / 3.00.02", "3.01.01")
+    for item in (False, True):
+        for effect in (False, True):
+            checks = {k: {"sha256": PATCH_30101[k] if new else PINNED_TABLES[k][-1]}
+                      for k, new in (("item", item), ("effect", effect))}
+            version = _match_patch(checks)
+            assert version == (None if item != effect else "3.01.01" if item else "3.00.01 / 3.00.02")
+            assert all(c["match"] for c in checks.values()) == (item == effect)
     return gd
 
 
@@ -206,8 +214,13 @@ def test_value_tiers(engine, catalog):
     targets = [by_name["体力"], by_name["坚忍度"]]
     base = engine.stage_generate(CALAMITY, 42, 5, 200, 2, True)
     hp = [engine._make_slot(i, 98, 5, 200, 2).to_dict(2, engine) for i in targets[0].effect_ids]
-    assert {(s["value"], s["color_grade"]) for s in hp} == {(415, 0), (230, 4)}
-    for limit, expected in ((1, [["体力", "坚忍度"]]), (4, [["坚忍度"], ["体力"], ["坚忍度"]]), (5, [[]])):
+    updated = engine.gd.table_version == "3.01.01"
+    assert {(s["value"], s["color_grade"]) for s in hp} == {(415, 0), (516 if updated else 230, 4)}
+    # R3 Lv186, same inventory slot before and after loading the 3.01.01 update.
+    assert engine._make_slot(0xE618, 76, 3, 186, 0).value == (494 if updated else 211)
+    cases = ((1, [["坚忍度"]]), (4, [[]])) if updated else (
+        (1, [["体力", "坚忍度"]]), (4, [["坚忍度"], ["体力"], ["坚忍度"]]), (5, [[]]))
+    for limit, expected in cases:
         result = plan_reroll_sequence(engine, base, targets, max_rounds=limit, locked_slot_indices=[1])
         assert result["found"]
         assert [sol["downgraded"] for sol in result["solutions"]] == expected
@@ -219,7 +232,7 @@ def test_value_tiers(engine, catalog):
                 branch = next(b for b in engine.predict_round(replay)["branches"] if b["choice"] == step["choice"])
                 replay = ScrollState.from_dict(branch["next_state"])
             assert replay.to_dict(engine) == sol["final_state"]
-            assert (sol["target_slots"][0]["value"] > 300) == ("体力" not in sol["downgraded"])
+            assert (sol["target_slots"][0]["effect_id"] == (0xE618 if updated else 0xA73D)) == ("体力" not in sol["downgraded"])
     # A low variant already on the scroll is provisional unless explicitly locked.
     low = targets[1:]
     locked = plan_reroll_sequence(engine, base, low, locked_slot_indices=[4])
@@ -227,7 +240,7 @@ def test_value_tiers(engine, catalog):
     upgraded = plan_reroll_sequence(engine, base, low, max_rounds=6)
     assert upgraded["found"] and not upgraded["already_satisfied"]
     assert upgraded["solutions"][0]["downgraded"] == []
-    print("[14] Value tiers passed: two, one, zero downgrades; replay, color and lock checks passed")
+    print("[14] Value tiers passed: version-specific downgrades; replay, color and lock checks passed")
 
 
 def test_maximize_and_painting(engine, catalog):
@@ -244,8 +257,10 @@ def test_maximize_and_painting(engine, catalog):
 
     normal = plan(base, [star, damage], False)
     best = plan(base, [star, damage], True)
-    assert normal["target_slots"][1]["value"] == 408
-    assert best["target_slots"][1]["value"] == 410 and best["target_slots"][1]["max_value"] == 420
+    updated = engine.gd.table_version == "3.01.01"
+    hp = best["target_slots"][1]
+    assert (normal["target_slots"][1]["value"], hp["value"], hp["max_value"]) == (
+        (514, 516, 517) if updated else (408, 410, 420))
     assert best["target_slots"][0]["max_value"] is None
     assert base.slots[3].effect_id in star.effect_ids and best["target_slots"][0]["slot"] == 2
     replay = base
@@ -256,7 +271,8 @@ def test_maximize_and_painting(engine, catalog):
         replay = ScrollState.from_dict(branch["next_state"])
     assert [s["round"] for s in best["steps"] if s["painting_success"]] == [4]
     assert best["steps"][0]["state_after"]["pity"] == 1
-    assert not any(s["effect_id"] in star.effect_ids for s in best["steps"][0]["state_after"]["slots"])
+    removed = best["steps"][3 if updated else 0]["state_after"]["slots"]
+    assert not any(s["effect_id"] in star.effect_ids for s in removed)
     assert replay.slots[2].effect_id in star.effect_ids
     assert len(replay.slots) == 7 and replay.slots[6] == base.slots[5]
     assert replay.flags & 0x20000000 and not engine.painting_eligible(replay)
@@ -504,6 +520,7 @@ def test_http_server(engine: ScrollEngine, catalog):
         st_code, meta_raw = get("/api/meta")
         meta = json.loads(meta_raw.decode("utf-8"))
         assert st_code == 200 and meta["exact_tables_match"] is True
+        assert meta["table_version"] == engine.gd.table_version
 
         st_code, init_res = post("/api/init", {"seed": 42, "item_id": 0xD523, "rarity": 5, "level": 200, "revision": 2, "calamity_extra": True})
         assert st_code == 200 and len(init_res["state"]["slots"]) == 6

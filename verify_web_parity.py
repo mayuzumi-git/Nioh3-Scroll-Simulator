@@ -3,6 +3,7 @@ from contextlib import closing
 import json
 import os
 import shutil
+import struct
 import subprocess
 import threading
 from dataclasses import replace
@@ -12,7 +13,7 @@ from pathlib import Path
 
 import save_reader
 from archive_loader import load_game_data
-from export_web_data import export
+from export_web_data import export, pack_js
 from planner import build_effect_catalog
 from scroll_sim import ScrollEngine, ScrollState, reroll_seed, preserve_attempt, mode_gate, grace_mask, seed_mask
 from server import create_app_handler
@@ -23,7 +24,9 @@ NODE = os.getenv("NODE") or shutil.which("node") or str(
     Path.home() / ".cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node.exe")
 RUNNER = r"""
 const fs = require('node:fs');
-require('./web/data/scroll_data.js');
+const {tests,tables} = JSON.parse(fs.readFileSync(0,'utf8'));
+if (tables) require('node:vm').runInThisContext(tables);
+else require('./web/data/scroll_data.js');
 for (const name of ['scroll_sim','planner','counter_infer','save_reader','local_api'])
   require('./web/js/'+name+'.js');
 const e = new Nioh3.ScrollEngine();
@@ -32,6 +35,15 @@ async function run([path,b]) {
   if (path === 'kat') {
     const key = Uint8Array.from({length:16}, (_,i)=>i);
     return Buffer.from(new Nioh3.RoundCipher(key).encrypt(key.map(x=>17*x))).toString('hex');
+  }
+  if (path === 'saveLayout') {
+    const raw = Buffer.alloc(0x9001b0);
+    raw.write('RNNUSR');
+    raw.writeUInt32LE(b.rev,8);
+    raw.writeUInt32LE(b.rev,0x15c);
+    Buffer.from(b.block,'hex').copy(raw,0x176f6e - 12);
+    try { return await Nioh3.localApi('/api/saves/scrolls',raw); }
+    catch (error) { return {error:error.message}; }
   }
   if (path === 'save') return Nioh3.localApi('/api/saves/scrolls',fs.readFileSync(b));
   if (path === 'boundary') {
@@ -45,7 +57,7 @@ async function run([path,b]) {
 }
 (async()=>{
   const output=[];
-  for (const test of JSON.parse(fs.readFileSync(0,'utf8'))) output.push(await run(test));
+  for (const test of tests) output.push(await run(test));
   process.stdout.write(JSON.stringify(output));
 })().catch(err=>{console.error(err);process.exitCode=1});
 """
@@ -85,6 +97,24 @@ def main():
 
     # Compare every unpacked field, including unused rows and padding bytes.
     add("tables", None, json.loads(json.dumps(export(engine.gd))))
+    # Synthetic containers only. A revision number alone must never select an unchecked region.
+    raw = bytearray(save_reader.USER_CONTAINER_BYTES)
+    raw[:6] = b"RNNUSR"
+    size = save_reader.SCROLL_REGION_BYTES
+    start = save_reader.SCROLL_START_PC30001 - 12
+    for rev, tag, length in ((0x03000001, 0xD73A7C7F, size), (0x03010001, 0xD73A7C7F, size),
+                             (0x03010001, 0, size), (0x03010001, 0xD73A7C7F, size - 1)):
+        for offset in (8, 0x15C):
+            struct.pack_into("<I", raw, offset, rev)
+        block = struct.pack("<III", tag, size + 4, length) + generator_record()
+        raw[start:start + len(block)] = block
+        try:
+            result = save_reader.read_scrolls_from_bytes(raw, engine)
+            assert tag and length == size and result["scroll_count"] == 1
+        except ValueError as error:
+            assert not tag or length != size
+            result = {"error": str(error)}
+        add("saveLayout", dict(rev=rev, block=block.hex()), result)
     vector = save_reader.RoundCipher(bytes(range(16))).encrypt(bytes(range(0, 256, 17))).hex()
     assert vector == "f9d96e1d6179a094d146667109a62059"
     add("kat", None, vector)
@@ -119,10 +149,19 @@ def main():
             add(path, body, result)
             return result
 
+        tables = None
         for file in (ROOT / "web").rglob("*"):
             if file.is_file():
                 code, mime, data = request("/" + file.relative_to(ROOT / "web").as_posix())
-                assert code == 200 and data == file.read_bytes()
+                assert code == 200
+                if file.name == "scroll_data.js":
+                    assert data.decode() == pack_js(export(engine.gd))
+                    if engine.gd.table_version == "3.01.01":
+                        assert data.decode() == file.read_text(encoding="utf-8")
+                    else:
+                        tables = data.decode()  # Older PC installations serve their own tables.
+                else:
+                    assert data == file.read_bytes()
                 if file.suffix == ".js":
                     assert mime == "application/javascript; charset=utf-8"
         for path in ("/../server.py", "/%2e%2e/server.py", "/..%5cREADME.md", "/../premium-ui.json"):
@@ -140,6 +179,21 @@ def main():
         heart = dict(first, seed=268435641)
         assert api("init", **heart, stage_mode="stage_one")["state"]["slots"][1]["effect_id"] == 0xBA1C
         assert api("init", **heart, stage_mode="finalized")["state"]["slots"][1]["effect_id"] == 0xA146
+
+        # Green Life rolled on 3.00.02 keeps its saved value, even on the new tables.
+        seed42 = engine.stage_generate(0xD523, 42, 5, 200, 2, True).to_dict(engine)
+        saved = api("step", state=seed42, choice=2)["state"].copy()
+        saved["slots"] = [dict(s) for s in saved["slots"]]
+        life = saved["slots"][2]
+        updated = engine.gd.table_version == "3.01.01"
+        assert (life["effect_id"], life["roll"], life["value"]) == (0xE618, 95, 515 if updated else 231)
+        life["value"] = 231
+        saved_state = ScrollState.from_dict(saved)
+        rows = observed_rows(engine, saved_state, saved_state)
+        inferred = api("infer_counter", base_state=saved, rows=rows, max_counter=1)
+        assert inferred["matches"][0]["state"]["slots"][2]["value"] == 231
+        locked = api("plan", state=saved, targets=[by_name["体力"]], lock_slot_indices=[2])
+        assert locked["already_satisfied"] and locked["solutions"][0]["downgraded"] == ["体力"]
 
         guide = guide_fixture(engine)
         initial = guide.to_dict(engine)
@@ -336,23 +390,22 @@ def main():
         for save in saves:
             result = save_reader.read_scrolls_from_bytes(Path(save["path"]).read_bytes(), engine)
             add("save", save["path"], result)
-            print("SAVEDATA02:", result["scroll_count"], "scrolls")
+            print("SAVEDATA02:", result["revision_hex"], result["scroll_count"], "scrolls,", result["skipped_count"], "skipped")
             for record in result["scrolls"]:
+                live = api("init", record_hex=record["record_hex"])
+                assert live["state"] == record["state"]
                 if record["inventory_slot"] == 12:
                     saved = engine.parse_record_hex(record["record_hex"])
                     if saved.seed == slot13.seed and saved.counter == 2 and saved.slots == slot13.slots:
-                        api("init", record_hex=record["record_hex"])
                         print("#13 343722594 c=2: all six slots match replay")
                 if record["inventory_slot"] in (0, 38, 40, 41, 42):
-                    live = api("init", record_hex=record["record_hex"])
                     print("#%d c=%d flag=%d" % (record["inventory_slot"] + 1, live["state"]["counter"],
                                                 live["state"]["slots"][1]["slot_flag"]),
                           [(x["slot"] + 1, x["effect_hex"], x["name"], x["roll"])
                            for x in live["prediction"]["rerolls"]])
-            if result["scrolls"] and result["scrolls"][0]["inventory_slot"] not in (0, 38):
-                api("init", record_hex=result["scrolls"][0]["record_hex"])
         http.shutdown()
-    raw = subprocess.check_output([NODE, "-e", RUNNER], cwd=ROOT, input=json.dumps(tests).encode())
+    payload = json.dumps(dict(tests=tests, tables=tables)).encode()
+    raw = subprocess.check_output([NODE, "-e", RUNNER], cwd=ROOT, input=payload)
     actual = json.loads(raw)
     assert len(actual) == len(expected)
     for i, (a, b) in enumerate(zip(expected, actual)):

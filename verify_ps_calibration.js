@@ -272,6 +272,10 @@ for (const [seed,g,level,fixed,slots,expected] of [
 {
   const options = name => e.valueOptions(name,5,186);
   const parse = Nioh3.parseValue;
+  const life = e.valueOptions("体力",5,200);
+  const green = e.gd.meta.table_version === "3.01.01" ? 516 : 230;
+  for (const [label,id] of [["绿 +" + green,0xe618],["白 +415",0xa73d]])
+    assert.ok(parse(label,life).some(o=>o.candidates.some(c=>c.effect_id===id && c.roll===98)));
   assert.equal(e.gd.effects_in_order.filter(x => x.is_grace).length,36);
   assert.deepEqual(new Set(e._scroll_rows.map(x => x.value_format)),
     new Set(["percent_plus","percent_minus","integer_plus","integer","special"]));

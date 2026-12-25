@@ -125,7 +125,7 @@
       revision_hex = hex(rev, 8);
     if (rev !== body) throw Error("存档版本号不一致：header=" + revision_hex + ", body=" + hex(body, 8));
     let layout, data;
-    if (rev === 0x03000001) {
+    if (rev === 0x03000001 || rev === 0x03010001) {
       layout = "PC 3.x (DLC2)";
       const block = get(0x176f6e - 12, 0x176f6e + len),
         tag = word(block, 0),

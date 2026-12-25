@@ -34,6 +34,22 @@ PINNED_TABLES: Dict[str, Tuple[int, int, int, int, str]] = {
     "modes_expanded": (888, 7, 32, 0, "faf214f05f819d0bd0c3b481a3ed38cf98b956f43f4235ba7e46b12c9ff1408e"),
 }
 
+# Steam build 27649325. Accept the two changed tables only as a matching pair.
+PATCH_30101 = {
+    "item": "fe0769e66fe9d669a926b3d74d786dacfd4db8fe63610eeec4b46069bdc14be2",
+    "effect": "544765f51adf92dc2dca0bda2fed4bc6070571301f1cb79e6762c5f1ca9f74ae",
+}
+
+
+def _match_patch(checks):
+    updated = all(checks[name]["sha256"] == digest for name, digest in PATCH_30101.items())
+    for name in PATCH_30101:
+        checks[name]["match"] = updated or checks[name]["sha256"] == PINNED_TABLES[name][-1]
+    if all(checks[name]["match"] for name in PATCH_30101):
+        return "3.01.01" if updated else "3.00.01 / 3.00.02"
+    return None
+
+
 OPTIONAL_SHARDS: List[Tuple[int, int, str]] = [
     (1449, 1754, "807b553ca702043b6d3650ccab5afe1476431d941d3704e52c6e287c468964f5"),
     (616, 153, "831d57a37dd25f43d6553df78070f7c83d7bf01af61a64d0bc21c03baa32f0d3"),
@@ -235,6 +251,7 @@ class EffectInfo:
 @dataclass
 class GameData:
     archive_dir: str
+    table_version: Optional[str]
     exact_tables_match: bool
     table_checks: Dict[str, Dict[str, object]]
     items_by_id: Dict[int, bytes]
@@ -256,7 +273,7 @@ class GameData:
     grace_effect_ids: List[int] = field(default_factory=list)
 
 
-CACHE_VERSION = 3
+CACHE_VERSION = 5
 VALUE_FORMATS = {
     "+{}<dot>{}%": "percent_plus",
     "-{}<dot>{}%": "percent_minus",
@@ -337,6 +354,7 @@ def load_game_data(archive_dir: Optional[Path] = None, use_cache: bool = True) -
         "sha256": joined_sha,
     }
 
+    table_version = _match_patch(table_checks)
     exact_all = all(check["match"] for check in table_checks.values())
 
     # Build params lookup matching Resources::param (base_i32 as f32 * factor_f32)
@@ -435,6 +453,7 @@ def load_game_data(archive_dir: Optional[Path] = None, use_cache: bool = True) -
 
     gd = GameData(
         archive_dir=str(archive_dir),
+        table_version=table_version if exact_all else None,
         exact_tables_match=exact_all,
         table_checks=table_checks,
         items_by_id=items_by_id,

@@ -255,6 +255,10 @@
       maxima
     };
   }
+  function isLower(slot, lower) {
+    // A saved pre-3.01.01 green Life can be below the new base value of 400.
+    return lower.has(slot.effect_id) || (slot.effect_id === 0xe618 && lower.has(0xa73d) && slot.value < 400);
+  }
   function matchTargets(slots, targets, lower) {
     const found = new Map();
     let usedMask = 0,
@@ -270,7 +274,7 @@
         if (usedMask & 1 << i) continue;
         const x = slots[i];
         if (x.roll < t.min_roll || (ids.length === 1 ? x.effect_id !== ids[0] : !ids.includes(x.effect_id))) continue;
-        const pref = +!lower.has(x.effect_id);
+        const pref = +!isLower(x, lower);
         if (best < 0 || pref > bestPref || pref === bestPref && x.roll > bestRoll) {
           bestPref = pref;
           bestRoll = x.roll;
@@ -328,7 +332,7 @@
     }
     let ceiling = optimize ? unit * maxima.size : 0;
     for (const [i, t] of initial.found) if (locked.has(i) || s.slots[i].is_locked) {
-      if (lower.has(s.slots[i].effect_id)) forced.add(t);
+      if (isLower(s.slots[i], lower)) forced.add(t);
       if (optimize && maxima.has(t)) ceiling -= unit - points(s.slots[i], t);
     }
     const minDrops = targets.filter(t => forced.has(t) || !t.effect_ids.some(id => !lower.has(id) && available.has(id))).length;
@@ -366,7 +370,7 @@
           if (matched?.has(choice)) {
             const old = st.slots[choice],
               x = state.slots[choice];
-            if (!lower.has(old.effect_id) && (!matched.get(choice).effect_ids.includes(x.effect_id) || lower.has(x.effect_id) || x.roll <= old.roll)) continue;
+            if (!isLower(old, lower) && (!matched.get(choice).effect_ids.includes(x.effect_id) || isLower(x, lower) || x.roll <= old.roll)) continue;
           }
           const locked = shift(parent.locked, state, added), k = key(state, locked);
           if (seen.has(k)) continue;
@@ -469,7 +473,7 @@
       return {
         rounds: steps.length,
         matched_count: count,
-        downgraded: [...found].filter(([i]) => lower.has(final.slots[i].effect_id)).map(([, t]) => t.label),
+        downgraded: [...found].filter(([i]) => isLower(final.slots[i], lower)).map(([, t]) => t.label),
         target_slots: Array.from(found, ([i, t]) => ({
           ...final.slots[i].to_dict(i, e),
           max_value: maxima.get(t) ?? null

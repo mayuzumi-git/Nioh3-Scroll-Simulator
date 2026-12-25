@@ -16,6 +16,7 @@ from urllib.parse import unquote, urlparse
 
 from archive_loader import load_game_data
 from counter_infer import infer_counter
+from export_web_data import export, pack_js
 from save_reader import (
     default_save_root,
     discover_saves,
@@ -37,7 +38,7 @@ from scroll_sim import (
 )
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
-SERVER_VERSION = "2026-12-22-v7-maximize"
+SERVER_VERSION = "2026-12-25-v8-pc30101"
 SERVER_CAPABILITIES = ["save_reader", "slot_lock", "dynamic_grace_lock", "scan_slot_lock", "infer_counter", "infer_followup", "value_tiers", "maximize_values"]
 
 
@@ -88,6 +89,9 @@ def _build_target_specs(engine: ScrollEngine, raw_targets: List[Dict[str, object
 
 
 def create_app_handler(engine: ScrollEngine, catalog: List[Dict[str, object]]):
+    # PS calibration and the worker also need the local game's value curves.
+    browser_tables = pack_js(export(engine.gd)).encode("utf-8")
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args) -> None:
             pass
@@ -116,7 +120,7 @@ def create_app_handler(engine: ScrollEngine, catalog: List[Dict[str, object]]):
                     mime = types.get(target.suffix.lower())
                     if not mime or not target.is_relative_to(WEB_DIR.resolve()) or not target.is_file():
                         raise FileNotFoundError
-                    body = target.read_bytes()
+                    body = browser_tables if target == WEB_DIR / "data/scroll_data.js" else target.read_bytes()
                 except (OSError, ValueError, RuntimeError):
                     self.send_error(404)
                     return
@@ -138,6 +142,7 @@ def create_app_handler(engine: ScrollEngine, catalog: List[Dict[str, object]]):
                         "server_version": SERVER_VERSION,
                         "capabilities": SERVER_CAPABILITIES,
                         "archive_dir": gd.archive_dir,
+                        "table_version": gd.table_version,
                         "exact_tables_match": gd.exact_tables_match,
                         "tables_matched": matched,
                         "tables_total": len(checks),

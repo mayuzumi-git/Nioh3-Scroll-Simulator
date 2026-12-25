@@ -22,7 +22,7 @@ def export(gd):
                for e in gd.effects_in_order if e.id in ids]
     checks = gd.table_checks
     data = dict(
-        meta=dict(exact_tables_match=gd.exact_tables_match, table_checks=checks,
+        meta=dict(table_version=gd.table_version, exact_tables_match=gd.exact_tables_match, table_checks=checks,
                   tables_matched=sum(c["match"] for c in checks.values()),
                   tables_total=len(checks), scroll_items=SCROLL_ITEMS),
         items_by_id={i: dict(school=u32_at(row, 176), weight_slot=u16_at(row, 348))

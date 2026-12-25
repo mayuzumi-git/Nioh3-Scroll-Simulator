@@ -962,7 +962,7 @@ async function loadMeta() {
     const hasSlotLock = !$("planMaximize").disabled && Array.isArray(META.capabilities) && META.capabilities.includes("slot_lock") && META.capabilities.includes("value_tiers");
     $("statusBadges").innerHTML = `
       ${offline ? '<span class="badge badge-gold">纯前端离线版</span>' : ''}
-      <span class="badge ${ok ? 'badge-green' : 'badge-gold'}">校验 ${META.tables_matched}/${META.tables_total}</span>
+      <span class="badge ${ok ? 'badge-green' : 'badge-gold'}">${META.table_version ? "v" + esc(META.table_version) + " · " : ""}校验 ${META.tables_matched}/${META.tables_total}</span>
       ${hasSlotLock ? '<span class="badge badge-green">锁定就绪</span>' : '<span class="badge badge-red">后端过旧</span>'}
     `;
     renderTableChecks();
