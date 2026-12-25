@@ -139,6 +139,12 @@ assert.equal(run(r5, next, [], {rows:rows(next,true),origin:"transfer"}).matches
 // Partial candidates and more than two skips. Later observations must
 // test all initial possibilities, not just the first displayed result.
 const legacy = base(42,5);
+// For each offer slot, exercise the longest skip plus both ticket draws.
+for (const {slot} of offers(legacy)) {
+  const counter = 31 - slot;
+  const result = run(legacy, legacy.with({counter}), [], {origin:"seed",max_counter:31});
+  assert.ok(result.matches.some(m => m.counter === counter), "missing counter " + counter);
+}
 const sparse = rows(legacy);
 for (const row of sparse.slice(2)) row.cand_name = "";
 const opts = {rows:sparse,origin:"seed",max_counter:200};

@@ -7,7 +7,7 @@ from itertools import product
 from math import prod
 from time import perf_counter
 
-from scroll_sim import ScrollEngine, ScrollState, Stream, reroll_seed
+from scroll_sim import _LCG_JUMPS, ScrollEngine, ScrollState, Stream, reroll_seed
 
 MASK = 0xFFFFFFFF
 MAX_CHECKS = 40_000_000
@@ -49,7 +49,7 @@ def _parse_rows(engine, base, rows):
         col = engine.weight_slot(base.item_id, base.mode, reveal)
         for c in engine._get_fast_candidates(base.item_id, grade, col, None):
             normal_by_name[engine.gd.effects_by_id[c.effect_id].name].add(c.effect_id)
-    rolls = sorted({engine.roll_from_indices(grade, j, k) for j in range(46) for k in range(46)})
+    rolls = engine.legal_rolls(grade)
     options, observations = [], {}
     for i, (index, row) in enumerate(zip(order, rows)):
         original = base.slots[index] if index is not None else None
@@ -153,7 +153,7 @@ def _screen(state, counter, filters, sums):
         if category:
             rng.high_word()
         rng.high_word()
-        a, b = pow(69069, rng.draws, 1 << 32), rng.state
+        a, b = _LCG_JUMPS[rng.draws][0], rng.state
         hits = [s for s in hits if allowed[((a * s + b) & MASK) >> 16]]
         if not hits:
             break

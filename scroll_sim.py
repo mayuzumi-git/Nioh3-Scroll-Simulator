@@ -10,7 +10,7 @@ Faithfully mirrors:
 from __future__ import annotations
 
 import struct
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from archive_loader import EffectInfo, GameData
@@ -59,6 +59,12 @@ _F32_100_0 = f32(100.0)
 _F32_1000_0 = f32(1000.0)
 _F32_10000_0 = f32(10000.0)
 
+_LCG_JUMPS: List[Tuple[int, int]] = [(1, 0)]
+# 31 initial draws plus the category and effect tickets used by inference.
+for _ in range(33):
+    _ja, _jb = _LCG_JUMPS[-1]
+    _LCG_JUMPS.append(((_ja * 69069) & 0xFFFFFFFF, (_jb * 69069 + 1) & 0xFFFFFFFF))
+
 
 def u16_at(buf: bytes, offset: int) -> int:
     return struct.unpack_from("<H", buf, offset)[0]
@@ -99,7 +105,11 @@ class Stream:
 
     @staticmethod
     def index_from_word(hw: int, length: int) -> int:
-        val = int(f32_mul(f32_mul(f32(hw), _INV_65536), f32(length)))
+        if 0 <= hw <= 65535:
+            f_len = length if 0 <= length <= 16777216 else _UNPACK_F(_PACK_F(length))[0]
+            val = int(_UNPACK_F(_PACK_F((hw * _INV_65536) * f_len))[0])
+        else:
+            val = int(f32_mul(f32_mul(f32(hw), _INV_65536), f32(length)))
         if val >= length:
             return length - 1
         return val if val >= 0 else 0
@@ -161,7 +171,9 @@ def progress_bin(need: int) -> int:
 def draw_weighted(pool: Sequence[Tuple[int, int]], rng: Stream) -> int:
     if not pool:
         raise ValueError("空词条池")
-    total = 1 + sum(w for _, w in pool)
+    total = 1
+    for _, w in pool:
+        total += w
     if total > 0xFFFFFFFF:
         raise ValueError("权重溢出")
     t = rng.index(total)
@@ -172,8 +184,21 @@ def draw_weighted(pool: Sequence[Tuple[int, int]], rng: Stream) -> int:
     raise ValueError("加权抽取失败")
 
 
+def _slots_weighted_sum(slots: Sequence["SlotState"]) -> int:
+    total = 0
+    for s in slots[:7]:
+        r = s.roll if s.roll < 100 else 100
+        total += (s.effect_id & 0xFFFFFFFF) * r
+    return total & 0xFFFFFFFF
+
+
 def reroll_seed(
-    seed: int, grade: int, slot: int, counter: int, entries: Sequence[Tuple[int, int]]
+    seed: int,
+    grade: int,
+    slot: int,
+    counter: int,
+    entries: Sequence[Tuple[int, int]] = (),
+    weighted: Optional[int] = None,
 ) -> Tuple[int, Stream]:
     if not (0 <= slot < 7):
         raise ValueError(f"无效槽位索引: {slot}")
@@ -185,13 +210,15 @@ def reroll_seed(
         + ((grade * c) & 0xFFFFFFFF) * (d >> 16)
         + 7 * ((slot << 16) & 0xFFFFFFFF)
     ) & 0xFFFFFFFF
-    for eid, roll in entries:
-        r = roll if roll < 100 else 100
-        state = (state + ((eid & 0xFFFFFFFF) * r)) & 0xFFFFFFFF
-    rng = Stream(state)
+    if weighted is not None:
+        state = (state + weighted) & 0xFFFFFFFF
+    else:
+        for eid, roll in entries:
+            state = (state + ((eid & 0xFFFFFFFF) * (roll if roll < 100 else 100))) & 0xFFFFFFFF
     skip = (slot + c) & 31
-    for _ in range(skip):
-        rng.high_word()
+    a, b = _LCG_JUMPS[skip]
+    rng = Stream((a * state + b) & 0xFFFFFFFF)
+    rng.draws = skip
     return state, rng
 
 
@@ -214,7 +241,7 @@ def value_level(grade: int, stored_level: int) -> int:
     return min(stored_level, 200) + (10 if grade == 5 else 0)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SlotState:
     group_key: int
     effect_id: int
@@ -291,7 +318,7 @@ class SlotState:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ScrollState:
     item_id: int
     seed: int           # full seed including Calamity bits 28/29 when applicable
@@ -378,7 +405,7 @@ class ScrollState:
         )
 
 
-@dataclass
+@dataclass(slots=True)
 class _FastCandidate:
     effect_id: int
     group_key: int
@@ -390,48 +417,65 @@ class _FastCandidate:
     is_special: bool
 
 
+# Reuse (effect_id, weight) pairs instead of allocating them on each draw.
+_PoolRow = Tuple[int, int, int, int, Tuple[int, int]]
+
+
 class ScrollEngine:
     def __init__(self, gd: GameData):
         self.gd = gd
-        # Pre-index category rows
         self._cat_meta: List[Tuple[int, Tuple[int, ...], int, int, Tuple[float, ...]]] = []
         for row in gd.category_rows:
             cat_id = u16_at(row, 8)
             grade_caps = struct.unpack_from("<6H", row, 24)
-            base_weight = u16_at(row, 90)
-            hard_cap = u16_at(row, 92)
-            mult_key = u16_at(row, 94)
-            mults = gd.category_count_mults[mult_key]
-            self._cat_meta.append((cat_id, grade_caps, base_weight, hard_cap, mults))
+            base_weight, hard_cap, mult_key = struct.unpack_from("<3H", row, 90)
+            self._cat_meta.append((cat_id, grade_caps, base_weight, hard_cap, gd.category_count_mults[mult_key]))
 
         self._caps_cache: Dict[int, Tuple[int, ...]] = {}
+        self._cat_draw_caps: Dict[int, Tuple[Tuple[int, int], ...]] = {}
         for g in range(6):
             caps = [0] * 32
+            draw_caps: List[Tuple[int, int]] = []
             for cat_id, grade_caps, _, hard_cap, _ in self._cat_meta:
                 n = grade_caps[g]
                 caps[cat_id] = n if cat_id == 26 else min(n, hard_cap)
+                dcap = min(hard_cap, n)
+                if dcap > 0:
+                    draw_caps.append((cat_id, dcap))
             self._caps_cache[g] = tuple(caps)
+            self._cat_draw_caps[g] = tuple(draw_caps)
 
-        # Pre-index group conflicts
         self._group_conflicts: Dict[int, Tuple[int, int]] = {}
+        self._group_mask64: Dict[int, int] = {}
         for gkey, grow in gd.groups_by_key.items():
-            self._group_conflicts[gkey] = (u32_at(grow, 84), u32_at(grow, 88))
+            lo, hi = struct.unpack_from("<II", grow, 84)
+            self._group_conflicts[gkey] = (lo, hi)
+            self._group_mask64[gkey] = (hi << 32) | lo
 
-        # Pre-index selector header mode -> bit0
-        self._mode_bit0: Dict[int, bool] = {}
-        for row in gd.selector_headers:
-            self._mode_bit0[row[16]] = (row[17] & 1) != 0
-
-        # Pre-index scroll candidate rows once (row_index > 0 and x[206:214] nonzero and flags & 64)
+        self._mode_bit0: Dict[int, bool] = {row[16]: (row[17] & 1) != 0 for row in gd.selector_headers}
         self._scroll_rows: List[EffectInfo] = [
             eff for eff in gd.effects_in_order[1:]
             if any(eff.raw_row[206:214]) and (eff.flags & 0x40) != 0
         ]
 
-        # Cache static candidate pools per (item_id, grade, column, stage_mode)
-        self._fast_pool_cache: Dict[Tuple[int, int, int, Optional[Tuple[bool, bool]]], List[_FastCandidate]] = {}
+        self._roll_by_sum: Dict[int, bytes] = {}
+        self._legal_rolls: Dict[int, List[int]] = {}
+        for g, rrow in enumerate(gd.rarity_roll_rows):
+            lo, hi = struct.unpack_from("<II", rrow, 28)
+            f_lo, span = f32(lo), hi - lo
+            tbl = bytes(
+                int(f32_add(f_lo, f32_div(f32(span * s), _F32_100_0))) & 0xFF
+                for s in range(101)
+            )
+            self._roll_by_sum[g] = tbl
+            self._legal_rolls[g] = sorted({tbl[j + k + (10 if j == k else 0)] for j in range(46) for k in range(46)})
 
-        # Cache normalized value table per (effect_id, roll, value_level)
+        self._fast_pool_cache: Dict[Tuple[int, int, int, Optional[Tuple[bool, bool]]], List[_FastCandidate]] = {}
+        self._fast_tuples_cache: Dict[
+            Tuple[int, int, int, Optional[Tuple[bool, bool]]],
+            Tuple[_PoolRow, ...],
+        ] = {}
+        self._grace_cache: Dict[Tuple[int, int, int], List[Tuple[int, int]]] = {}
         self._norm_cache: Dict[Tuple[int, int, int], Tuple[int, int, int]] = {}
 
     def param(self, key: int) -> float:
@@ -515,6 +559,9 @@ class ScrollEngine:
         return int(f32_mul(wf, f32(100 * raw_w)))
 
     def grace_pool(self, item_id: int, grade: int, mask: int) -> List[Tuple[int, int]]:
+        key = (item_id, grade, mask)
+        if key in self._grace_cache:
+            return self._grace_cache[key].copy()
         ng = playthrough_for_item(item_id)
         out: List[Tuple[int, int]] = []
         for eff in self.gd.effects_in_order:
@@ -522,18 +569,18 @@ class ScrollEngine:
                 w = int(f32_mul(self.weight_factor(eff, ng, grade), _F32_1000_0))
                 if w > 0:
                     out.append((eff.id, w))
+        self._grace_cache[key] = out.copy()
         return out
 
     def roll_from_indices(self, grade: int, j: int, k: int) -> int:
-        row = self.gd.rarity_roll_rows[grade]
-        lo = u32_at(row, 28)
-        hi = u32_at(row, 32)
-        bonus = 10 if j == k else 0
-        num = f32((hi - lo) * (j + k + bonus))
-        return int(f32_add(f32(lo), f32_div(num, _F32_100_0))) & 0xFF
+        return self._roll_by_sum[grade][j + k + (10 if j == k else 0)]
+
+    def legal_rolls(self, grade: int) -> List[int]:
+        return self._legal_rolls[grade].copy()
 
     def roll(self, grade: int, rng: Stream) -> int:
-        return self.roll_from_indices(grade, rng.index(46), rng.index(46))
+        # Multiplication by 46 stays within the 24-bit f32 significand.
+        return self.roll_from_indices(grade, rng.high_word() * 46 >> 16, rng.high_word() * 46 >> 16)
 
     def normalize_slot(self, effect_id: int, roll_val: int, vlevel: int) -> Tuple[int, int, int]:
         """Return (group_key, category, value) for given effect_id, roll, value_level."""
@@ -544,28 +591,16 @@ class ScrollEngine:
             return cached
 
         eff = self.gd.effects_by_id[effect_id]
-        row = eff.raw_row
-        curve_row = self.gd.level_curve[vlevel] if 0 <= vlevel <= 500 else (0, 0, 0, 0, 0)
-
-        def scale(off: int) -> int:
-            col = u16_at(row, off)
-            return curve_row[col] if col < 5 else 0
-
-        def interp(off: int, t: float) -> int:
-            v = i16_at(row, off + 2)
-            lo = i16_at(row, off + 4)
-            hi = i16_at(row, off + 6)
-            sc = f32_mul(f32(scale(off)), _F32_0_001)
-            span = f32_add(f32(lo), f32_mul(f32(hi - lo), t))
-            return int(f32_add(f32(v), f32_mul(sc, span)))
-
-        t = f32_mul(f32(r), _F32_0_01)
-        upper = (row[32] & 16) != 0
+        col, v, lo, hi = struct.unpack_from("<H3h", eff.raw_row, 6)
+        upper = eff.raw_row[32] & 16
         if upper and r < 80:
-            base = i16_at(row, 8)
+            base = v
         else:
-            tt = f32_div(f32(r - 80), _F32_20_0) if upper else t
-            base = interp(6, tt)
+            scale_val = self.gd.level_curve[vlevel][col] if (0 <= vlevel <= 500 and col < 5) else 0
+            sc = f32_mul(f32(scale_val), _F32_0_001)
+            tt = f32_div(f32(r - 80), _F32_20_0) if upper else f32_mul(f32(r), _F32_0_01)
+            span = f32_add(f32(lo), f32_mul(f32(hi - lo), tt))
+            base = int(f32_add(f32(v), f32_mul(sc, span)))
 
         res = (eff.group_key, eff.category, base)
         self._norm_cache[ck] = res
@@ -615,8 +650,26 @@ class ScrollEngine:
                         is_special=eff.is_special,
                     )
                 )
+        self._fast_tuples_cache[key] = tuple(
+            (c.effect_id, c.group_key, c.category, (c.conflict_hi << 32) | c.conflict_lo, (c.effect_id, c.weight))
+            for c in out
+        )
         self._fast_pool_cache[key] = out
         return out
+
+    def _get_fast_tuples(
+        self,
+        item_id: int,
+        grade: int,
+        column: int,
+        stage_req: Optional[Tuple[bool, bool]],
+    ) -> Tuple[_PoolRow, ...]:
+        key = (item_id, grade, column, stage_req)
+        cached = self._fast_tuples_cache.get(key)
+        if cached is not None:
+            return cached
+        self._get_fast_candidates(item_id, grade, column, stage_req)
+        return self._fast_tuples_cache[key]
 
     def get_theoretical_reroll_pool(self, state: ScrollState, locked=()) -> List[Dict[str, object]]:
         """All effects in the legal reroll pool for this scroll's reveal weight column."""
@@ -683,17 +736,13 @@ class ScrollEngine:
         slot_flag: int = 0,
     ) -> SlotState:
         gkey, cat, val = self.normalize_slot(effect_id, roll_val, value_level(grade, level))
-        eff = self.gd.effects_by_id[effect_id]
-        star_bit = (eff.raw_row[32] >> 1) & 4
-        cat_flags = cat | (0x40 if slot_index == 0 else 0)
-        eff_flags = extra_flags | star_bit
         return SlotState(
             group_key=gkey,
             effect_id=effect_id,
             value=val,
             roll=roll_val,
-            cat_flags=cat_flags,
-            eff_flags=eff_flags,
+            cat_flags=cat | (0x40 if slot_index == 0 else 0),
+            eff_flags=extra_flags | ((self.gd.effects_by_id[effect_id].ext_flags >> 1) & 4),
             slot_flag=slot_flag,
         )
 
@@ -741,39 +790,28 @@ class ScrollEngine:
             for i in picked:
                 requests[i - start][0] = True
 
-        prior_groups: List[int] = []
-        prior_lo = 0
-        prior_hi = 0
+        prior_groups: set[int] = set()
+        prior_mask = 0
         caps = self.capacities(rarity)
         out: List[SlotState] = []
 
         for i in range(n - start):
             req_bonus, req_special = requests[i]
-            cands = self._get_fast_candidates(item_id, rarity, 59, (req_bonus, req_special))
-            pool = [
-                (c.effect_id, c.weight) for c in cands
-                if caps[c.category] > 0
-                and c.group_key not in prior_groups
-                and (c.conflict_lo & prior_lo) == 0
-                and (c.conflict_hi & prior_hi) == 0
+            select = lambda b: [
+                ticket
+                for eid, gk, cat, m64, ticket in self._get_fast_tuples(item_id, rarity, 59, (b, req_special))
+                if caps[cat] > 0 and gk not in prior_groups and (m64 & prior_mask) == 0
             ]
+            pool = select(req_bonus)
             if not pool and req_bonus:
-                cands = self._get_fast_candidates(item_id, rarity, 59, (False, req_special))
-                pool = [
-                    (c.effect_id, c.weight) for c in cands
-                    if caps[c.category] > 0
-                    and c.group_key not in prior_groups
-                    and (c.conflict_lo & prior_lo) == 0
-                    and (c.conflict_hi & prior_hi) == 0
-                ]
+                pool = select(False)
             if not pool:
                 raise ValueError(f"初始生成槽位 {i} 词条池为空")
             eid = draw_weighted(pool, rng)
             rv = self.roll(rarity, rng)
             eff = self.gd.effects_by_id[eid]
-            prior_groups.append(eff.group_key)
-            prior_lo |= eff.conflict_lo
-            prior_hi |= eff.conflict_hi
+            prior_groups.add(eff.group_key)
+            prior_mask |= (eff.conflict_hi << 32) | eff.conflict_lo
             caps[eff.category] -= 1
             out.append(self._make_slot(eid, rv, rarity, level, i, slot_flag=int(req_special)))
 
@@ -815,15 +853,14 @@ class ScrollEngine:
         reveal: bool,
         grade_override: Optional[int] = None,
         allow_special: bool = True,
+        weighted: Optional[int] = None,
     ) -> SlotState:
         grade = grade_override if grade_override is not None else state.rarity
         slots = state.slots
         n = len(slots)
-        entries: List[Tuple[int, int]] = [
-            (slots[i].effect_id, slots[i].roll) if i < n else (EMPTY_EFFECT_ID, 0)
-            for i in range(7)
-        ]
-        _, rng = reroll_seed(state.seed, grade, target, counter, entries)
+        if weighted is None:
+            weighted = _slots_weighted_sum(slots)
+        _, rng = reroll_seed(state.seed, grade, target, counter, weighted=weighted)
 
         category_draw, pool = self._replacement_pool(state, target, prior_groups, reveal, grade, allow_special)
         if category_draw:
@@ -839,68 +876,55 @@ class ScrollEngine:
     ) -> Tuple[bool, List[Tuple[int, int]]]:
         slots = state.slots
         n = len(slots)
-        caps = list(self._caps_cache[grade])
+        caps = self._caps_cache[grade]
         used = [0] * 32
         pg_set = set(prior_groups)
-        conflict_lo = 0
-        conflict_hi = 0
+        gmasks = self._group_mask64
+        cmask = 0
         for g in prior_groups:
-            lo, hi = self._group_conflicts.get(g, (0, 0))
-            conflict_lo |= lo
-            conflict_hi |= hi
+            cmask |= gmasks.get(g, 0)
 
-        for i in range(n):
+        for i, s in enumerate(slots):
             if i == target:
                 continue
-            s = slots[i]
-            pg_set.add(s.group_key)
-            lo, hi = self._group_conflicts.get(s.group_key, (0, 0))
-            conflict_lo |= lo
-            conflict_hi |= hi
+            gk = s.group_key
+            pg_set.add(gk)
+            cmask |= gmasks.get(gk, 0)
             if (s.eff_flags & 0x03) == 0:
-                c = s.category
-                if caps[c] > 0:
-                    caps[c] -= 1
-                used[c] += 1
+                used[s.category] += 1
 
         # The category draw advances the stream once, but its result does not
         # change caps or the effect pool.
-        category_draw = target < n and bool(self.category_pool(grade, used))
+        category_draw = target < n and any(used[cid] < cap for cid, cap in self._cat_draw_caps[grade])
 
         col = self.weight_slot(state.item_id, state.mode, reveal)
         old_id = slots[target].effect_id if target < n else None
         req = (False, True) if allow_special and target < n and slots[target].is_special_slot else None
-        cands = self._get_fast_candidates(state.item_id, grade, col, req)
-        pool: List[Tuple[int, int]] = []
-        for c in cands:
-            if (
-                c.effect_id != old_id
-                and caps[c.category] > 0
-                and c.group_key not in pg_set
-                and (c.conflict_lo & conflict_lo) == 0
-                and (c.conflict_hi & conflict_hi) == 0
-            ):
-                pool.append((c.effect_id, c.weight))
-
+        cands = self._get_fast_tuples(state.item_id, grade, col, req)
+        pool = [
+            ticket
+            for eid, gk, cat, m64, ticket in cands
+            if eid != old_id and used[cat] < caps[cat] and gk not in pg_set and (m64 & cmask) == 0
+        ]
         return category_draw, pool
 
     def _alternatives(self, state: ScrollState, counter: int, first: bool, reveal: bool = True) -> List[Tuple[int, SlotState]]:
         prior_groups: List[int] = []
         out: List[Tuple[int, SlotState]] = []
+        weighted = _slots_weighted_sum(state.slots)
         # Preserve the existing ordinary R4 reveal path. Masterpiece replays
         # retain the guide pool and only replace a non-star original.
         masterpiece = first and any(s.is_placeholder for s in state.slots)
+        allow_spec = not first or masterpiece
         for i, s in enumerate(state.slots):
             if s.is_locked or s.is_grace or s.is_placeholder:
                 continue
-            cand = self.replace_slot(state, i, counter, prior_groups, reveal, allow_special=not first or masterpiece)
+            cand = self.replace_slot(state, i, counter, prior_groups, reveal, allow_special=allow_spec, weighted=weighted)
             prior_groups.append(cand.group_key)
             out.append((i, cand))
             if first and cand.is_star and not (masterpiece and s.is_star):
                 return [(i, cand)]
-        if first:
-            return []
-        return out
+        return [] if first else out
 
     def finalize_first_clear(self, state: ScrollState) -> ScrollState:
         """Matches crates/nioh3-worker/src/pc30001/generation.rs::finalize."""
@@ -914,12 +938,12 @@ class ScrollEngine:
         n = len(slots)
         if n < 6 and any(s.is_placeholder for s in slots):
             # Temporary R5 fill replays non-reveal offers for exclusions only.
-            tmp = ScrollState(**{**state.__dict__, "slots": tuple(slots), "rarity": 5})
+            tmp = replace(state, slots=tuple(slots), rarity=5)
             prior = [s.group_key for _, s in self._alternatives(tmp, 0, False, reveal=False)]
             added = self.replace_slot(tmp, n, 0, prior, False)
             at = next((j for j, s in enumerate(slots) if s.is_placeholder), n)
             slots.insert(at, added)
-        return ScrollState(**{**state.__dict__, "slots": tuple(slots)})
+        return replace(state, slots=tuple(slots))
 
     def finishing_eligible(self, state: ScrollState) -> bool:
         return not (state.flags & (1 << 28)) and any(s.is_placeholder for s in state.slots)
@@ -934,36 +958,22 @@ class ScrollEngine:
         cap = u32_at(self.gd.rarity_roll_rows[state.rarity], 76) + (1 if state.rarity >= 4 else 0)
         return n < cap
 
-    def painting_ticket(self, seed: int, pity: int) -> Dict[str, int]:
-        def pct(key: int) -> float:
-            return f32_mul(self.param(key), _F32_0_01)
-
-        base = pct(0xD56F)
-        step = pct(0xAA65)
-        cap = pct(0x3472)
+    def _ticket(self, rng_seed: int, pity: int, k_base: int, k_step: int, k_cap: int) -> Dict[str, int]:
+        base = f32_mul(self.param(k_base), _F32_0_01)
+        step = f32_mul(self.param(k_step), _F32_0_01)
+        cap = f32_mul(self.param(k_cap), _F32_0_01)
         prob = min(cap, f32_add(base, f32_mul(f32(pity), step)))
         threshold = int(f32_mul(_F32_10000_0, prob))
-        rng = Stream((~(seed & DISPLAY_MASK)) & 0xFFFFFFFF)
+        rng = Stream(rng_seed)
         for _ in range(pity):
             rng.high_word()
-        draw = rng.index(10000)
-        return {"draw": draw, "threshold": threshold, "state": rng.state}
+        return {"draw": rng.index(10000), "threshold": threshold, "state": rng.state}
+
+    def painting_ticket(self, seed: int, pity: int) -> Dict[str, int]:
+        return self._ticket((~(seed & DISPLAY_MASK)) & 0xFFFFFFFF, pity, 0xD56F, 0xAA65, 0x3472)
 
     def finishing_touches_ticket(self, seed: int, pity: int) -> Dict[str, int]:
-        def pct(key: int) -> float:
-            return f32_mul(self.param(key), _F32_0_01)
-
-        clamped_pity = min(max(pity, 0), 100)
-        base = pct(0x60CB)
-        step = pct(0x32E1)
-        cap = pct(0x3534)
-        prob = min(cap, f32_add(base, f32_mul(f32(clamped_pity), step)))
-        threshold = int(f32_mul(_F32_10000_0, prob))
-        rng = Stream(seed & DISPLAY_MASK)
-        for _ in range(clamped_pity):
-            rng.high_word()
-        draw = rng.index(10000)
-        return {"draw": draw, "threshold": threshold, "state": rng.state}
+        return self._ticket(seed & DISPLAY_MASK, min(max(pity, 0), 100), 0x60CB, 0x32E1, 0x3534)
 
     def finishing_blocked(self, state: ScrollState) -> bool:
         # Early journeys have no R5 Grace lottery. Keep current offers visible
@@ -986,11 +996,8 @@ class ScrollEngine:
         if not success:
             slots = list(state.slots)
             old = slots[id1_idx]
-            slots[id1_idx] = SlotState(
-                old.group_key, old.effect_id, old.value, min(old.roll + 1, 255), old.cat_flags, old.eff_flags, old.slot_flag
-            )
-            new_state = ScrollState(**{**state.__dict__, "slots": tuple(slots)})
-            return new_state, {
+            slots[id1_idx] = replace(old, roll=min(old.roll + 1, 255))
+            return replace(state, slots=tuple(slots)), {
                 "eligible": True,
                 "success": False,
                 "draw": ticket["draw"],
@@ -1025,21 +1032,7 @@ class ScrollEngine:
                     _, _, new_val = self.normalize_slot(s.effect_id, new_roll, vlev)
                     slots[i] = SlotState(s.group_key, s.effect_id, new_val, new_roll, s.cat_flags, s.eff_flags, s.slot_flag)
 
-        new_state = ScrollState(
-            item_id=state.item_id,
-            seed=state.seed,
-            rarity=new_grade,
-            level=state.level,
-            revision=state.revision,
-            mode=state.mode,
-            counter=state.counter,
-            pity=state.pity,
-            attempts=state.attempts,
-            flags=state.flags | (1 << 28),
-            slots=tuple(slots),
-            calamity_extra=state.calamity_extra,
-            terrain=state.terrain,
-        )
+        new_state = replace(state, rarity=new_grade, flags=state.flags | (1 << 28), slots=tuple(slots))
         return new_state, {
             "eligible": True,
             "success": True,
@@ -1051,7 +1044,7 @@ class ScrollEngine:
         }
 
     def predict_round_fast(
-        self, state: ScrollState
+        self, state: ScrollState, preserved: bool = False
     ) -> Tuple[List[Tuple[int, SlotState]], bool, int, int, List[Tuple[Optional[int], ScrollState, Optional[SlotState]]]]:
         """Fast inner-loop round prediction for BFS/beam planner.
 
@@ -1060,152 +1053,79 @@ class ScrollEngine:
         """
         choices = self._alternatives(state, state.counter, False)
         has_ft = self.finishing_eligible(state)
-        eligible = not has_ft and self.painting_eligible(state)
-        ticket = self.painting_ticket(state.seed, state.pity) if eligible else {"draw": 0, "threshold": 0}
-        paint_ok = eligible and (ticket["draw"] < ticket["threshold"])
-        next_counter = (state.counter + 1) & 0xFFFF
-        next_attempts = max(state.attempts - 1, 0)
-
-        branches: List[Tuple[Optional[int], ScrollState, Optional[SlotState]]] = []
-        choice_map: List[Tuple[Optional[int], Optional[SlotState]]] = [(None, None)] + [
-            (i, cand) for i, cand in choices
-        ]
-
         if has_ft and self.finishing_blocked(state):
             return choices, False, 0, 0, []
-
-        for choice_idx, replacement in choice_map:
-            after_slots = list(state.slots)
-            if choice_idx is not None and replacement is not None:
-                after_slots[choice_idx] = replacement
-            tmp = ScrollState(
-                item_id=state.item_id,
-                seed=state.seed,
-                rarity=state.rarity,
-                level=state.level,
-                revision=state.revision,
-                mode=state.mode,
-                counter=next_counter,
-                pity=state.pity,
-                attempts=next_attempts,
-                flags=state.flags,
-                slots=tuple(after_slots),
-                calamity_extra=state.calamity_extra,
-                terrain=state.terrain,
-            )
-            if has_ft:
-                next_state, _ = self.apply_finishing_touches(tmp)
-                branches.append((choice_idx, next_state, None))
-                continue
-            added: Optional[SlotState] = None
-            new_flags = state.flags
-            new_pity = state.pity
-            if paint_ok:
-                n = len(after_slots)
-                added = self.replace_slot(tmp, n, next_counter, [], False)
-                at = next((j for j, s in enumerate(after_slots) if s.is_grace or s.is_placeholder), n)
-                after_slots.insert(at, added)
-                new_flags |= 1 << 29
-                added = SlotState(
-                    added.group_key, added.effect_id, added.value, added.roll,
-                    added.cat_flags, added.eff_flags
-                )
-            elif eligible:
-                new_pity = min(state.pity + 1, 255)
-
+        eligible = not has_ft and self.painting_eligible(state)
+        if eligible:
+            ticket = self.painting_ticket(state.seed, state.pity)
+            draw, thresh = ticket["draw"], ticket["threshold"]
+            paint_ok = draw < thresh
+        else:
+            draw = thresh = 0
+            paint_ok = False
+        next_counter = (state.counter + 1) & 0xFFFF
+        next_attempts = state.attempts if preserved else max(state.attempts - 1, 0)
+        new_pity = state.pity if (not eligible or paint_ok) else min(state.pity + 1, 255)
+        branches = []
+        for choice_idx, replacement in ((None, None), *choices):
+            slots = state.slots
+            if choice_idx is not None:
+                slots = slots[:choice_idx] + (replacement,) + slots[choice_idx + 1:]
             next_state = ScrollState(
-                item_id=state.item_id,
-                seed=state.seed,
-                rarity=state.rarity,
-                level=state.level,
-                revision=state.revision,
-                mode=state.mode,
-                counter=next_counter,
-                pity=new_pity,
-                attempts=next_attempts,
-                flags=new_flags,
-                slots=tuple(after_slots),
-                calamity_extra=state.calamity_extra,
-                terrain=state.terrain,
+                state.item_id, state.seed, state.rarity, state.level, state.revision, state.mode,
+                next_counter, new_pity, next_attempts, state.flags, slots, state.calamity_extra, state.terrain,
             )
+            added = None
+            if has_ft:
+                next_state, _ = self.apply_finishing_touches(next_state)
+            elif paint_ok:
+                added = self.replace_slot(next_state, len(slots), next_counter, (), False)
+                at = next((j for j, s in enumerate(slots) if s.is_grace or s.is_placeholder), len(slots))
+                next_state = replace(next_state, flags=state.flags | (1 << 29),
+                                     slots=slots[:at] + (added,) + slots[at:])
             branches.append((choice_idx, next_state, added))
 
-        return choices, paint_ok, ticket["draw"], ticket["threshold"], branches
+        return choices, paint_ok, draw, thresh, branches
 
     def predict_round(self, state: ScrollState, preservation_threshold: int = 0) -> Dict[str, object]:
-        choices = self._alternatives(state, state.counter, False)
+        preserved = preserve_attempt(state.seed, state.counter, preservation_threshold)
+        choices, paint_ok, draw, threshold, branches = self.predict_round_fast(state, preserved)
         has_ft = self.finishing_eligible(state)
         eligible = not has_ft and self.painting_eligible(state)
-        ticket = self.painting_ticket(state.seed, state.pity)
-        paint_ok = eligible and (ticket["draw"] < ticket["threshold"])
-        preserved = preserve_attempt(state.seed, state.counter, preservation_threshold)
+        if not eligible:
+            ticket = self.painting_ticket(state.seed, state.pity)
+            draw, threshold = ticket["draw"], ticket["threshold"]
         next_counter = (state.counter + 1) & 0xFFFF
         next_attempts = state.attempts if preserved else max(state.attempts - 1, 0)
 
         ft_info: Dict[str, object] = {"eligible": False}
-        branches_out: List[Dict[str, object]] = []
-        choice_list: List[Tuple[Optional[int], Optional[SlotState]]] = [(None, None)] + [
-            (i, cand) for i, cand in choices
-        ]
-
-        if has_ft and self.finishing_blocked(state):
+        ft_result = None
+        if has_ft:
             pity = next(s.roll for s in state.slots if s.is_placeholder)
-            ft = self.finishing_touches_ticket(state.seed, pity)
-            ft_info = dict(eligible=True, success=True, pity=pity, draw=ft["draw"],
-                           threshold=ft["threshold"], error="缺少 R5 恩宠数据，无法推算点睛后的状态。")
-            choice_list = []
-
-        for choice_idx, replacement in choice_list:
-            after_slots = list(state.slots)
-            if choice_idx is not None and replacement is not None:
-                after_slots[choice_idx] = replacement
-            tmp = ScrollState(
-                item_id=state.item_id,
-                seed=state.seed,
-                rarity=state.rarity,
-                level=state.level,
-                revision=state.revision,
-                mode=state.mode,
-                counter=next_counter,
-                pity=state.pity,
-                attempts=next_attempts,
-                flags=state.flags,
-                slots=tuple(after_slots),
-                calamity_extra=state.calamity_extra,
-                terrain=state.terrain,
-            )
-            added_dict: Optional[Dict[str, object]] = None
-            new_flags = state.flags
-            new_pity = state.pity
-            if paint_ok:
-                n = len(after_slots)
-                added = self.replace_slot(tmp, n, next_counter, [], False)
-                at = next((j for j, s in enumerate(after_slots) if s.is_grace or s.is_placeholder), n)
-                after_slots.insert(at, added)
-                new_flags |= 1 << 29
-                added_dict = added.to_dict(at, self)
-            elif eligible:
-                new_pity = min(state.pity + 1, 255)
-
-            next_state = tmp
-            if eligible:
-                next_state = replace(tmp, pity=new_pity, flags=new_flags, slots=tuple(after_slots))
-            ft_result = None
-            if has_ft:
-                next_state, ft_result = self.apply_finishing_touches(tmp)
-                if choice_idx is None:
-                    ft_info = {k: ft_result[k] for k in ("eligible", "success", "draw", "threshold")}
-                    ft_info["pity"] = next(s.roll for s in state.slots if s.is_placeholder)
-            branches_out.append(
-                {
-                    "choice": choice_idx,
-                    "action_label": "不替换词条" if choice_idx is None else f"替换槽位 {choice_idx + 1}",
-                    "painting_effect": added_dict,
-                    "finishing_touches_result": ft_result,
-                    "next_state": next_state.to_dict(self),
+            if not branches:
+                ft = self.finishing_touches_ticket(state.seed, pity)
+                ft_info = {
+                    "eligible": True, "success": True, "pity": pity,
+                    "draw": ft["draw"], "threshold": ft["threshold"],
+                    "error": "缺少 R5 恩宠数据，无法推算点睛后的状态。",
                 }
-            )
+            else:
+                _, ft_result = self.apply_finishing_touches(state)
+                ft_info = {k: ft_result[k] for k in ("eligible", "success", "draw", "threshold")}
+                ft_info["pity"] = pity
 
+        branches_out = [
+            {
+                "choice": choice_idx,
+                "action_label": "不替换词条" if choice_idx is None else f"替换槽位 {choice_idx + 1}",
+                "painting_effect": (
+                    added.to_dict(next_st.slots.index(added), self) if added is not None else None
+                ),
+                "finishing_touches_result": ft_result.copy() if ft_result else None,
+                "next_state": next_st.to_dict(self),
+            }
+            for choice_idx, next_st, added in branches
+        ]
         return {
             "counter": state.counter,
             "next_counter": next_counter,
@@ -1215,8 +1135,8 @@ class ScrollEngine:
             "rerolls": [cand.to_dict(i, self) for i, cand in choices],
             "painting": {
                 "eligible": eligible,
-                "draw": ticket["draw"],
-                "threshold": ticket["threshold"],
+                "draw": draw,
+                "threshold": threshold,
                 "success": paint_ok,
                 "next_pity": state.pity if (not eligible or paint_ok) else min(state.pity + 1, 255),
             },

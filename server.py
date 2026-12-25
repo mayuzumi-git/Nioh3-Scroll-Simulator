@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import argparse
 import base64
+from dataclasses import replace
 import json
 import socket
-import sys
 import traceback
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -59,6 +59,13 @@ def _parse_seed(raw: object) -> int:
     if s.lower().startswith("0x"):
         return int(s, 16) & 0xFFFFFFFF
     return int(s, 10) & 0xFFFFFFFF
+
+
+def _locked_indices(body: Dict[str, object]) -> List[int]:
+    out = [int(x) for x in body.get("lock_slot_indices", [])]
+    if bool(body.get("lock_slot2", False)) and 1 not in out:
+        out.append(1)
+    return out
 
 
 def _build_target_specs(engine: ScrollEngine, raw_targets: List[Dict[str, object]]) -> List[TargetSpec]:
@@ -263,7 +270,7 @@ def create_app_handler(engine: ScrollEngine, catalog: List[Dict[str, object]]):
                             fixed_slots.append(SlotState(gk, s.effect_id, val, s.roll, cat_flags, eff_flags, s.slot_flag))
                         else:
                             fixed_slots.append(s)
-                    new_state = ScrollState(**{**state.__dict__, "slots": tuple(fixed_slots)})
+                    new_state = replace(state, slots=tuple(fixed_slots))
                     pres = int(body.get("preservation_threshold", 0))
                     pred = engine.predict_round(new_state, preservation_threshold=pres)
                     self._send_json(200, {"state": new_state.to_dict(engine), "prediction": pred})
@@ -278,19 +285,13 @@ def create_app_handler(engine: ScrollEngine, catalog: List[Dict[str, object]]):
 
                 if path == "/api/scan":
                     state = ScrollState.from_dict(body["state"])
-                    max_depth = int(body.get("max_depth", 4))
-                    max_states = int(body.get("max_states_per_depth", 600))
-                    lock_grace = bool(body.get("lock_grace", True))
-                    locked_indices = [int(x) for x in body.get("lock_slot_indices", [])]
-                    if bool(body.get("lock_slot2", False)) and 1 not in locked_indices:
-                        locked_indices.append(1)
                     result = scan_reachable(
                         engine,
                         state,
-                        max_depth=max_depth,
-                        max_states_per_depth=max_states,
-                        locked_slot_indices=locked_indices,
-                        lock_grace=lock_grace,
+                        max_depth=int(body.get("max_depth", 4)),
+                        max_states_per_depth=int(body.get("max_states_per_depth", 600)),
+                        locked_slot_indices=_locked_indices(body),
+                        lock_grace=bool(body.get("lock_grace", True)),
                     )
                     self._send_json(200, result)
                     return
@@ -301,24 +302,17 @@ def create_app_handler(engine: ScrollEngine, catalog: List[Dict[str, object]]):
                     if not targets:
                         self._send_json(400, {"error": "请至少选择一个目标词条"})
                         return
-                    max_rounds = int(body.get("max_rounds", 12))
-                    beam_width = int(body.get("beam_width", 350))
-                    lock_matched = bool(body.get("lock_matched_slots", True))
-                    lock_grace = bool(body.get("lock_grace", True))
-                    locked_indices = [int(x) for x in body.get("lock_slot_indices", [])]
-                    if bool(body.get("lock_slot2", False)) and 1 not in locked_indices:
-                        locked_indices.append(1)
                     result = plan_reroll_sequence(
                         engine,
                         state,
                         targets,
-                        max_rounds=max_rounds,
-                        beam_width=beam_width,
+                        max_rounds=int(body.get("max_rounds", 12)),
+                        beam_width=int(body.get("beam_width", 350)),
                         max_solutions=3,
-                        lock_matched_slots=lock_matched,
+                        lock_matched_slots=bool(body.get("lock_matched_slots", True)),
                         maximize_values=bool(body.get("maximize_values", False)),
-                        locked_slot_indices=locked_indices,
-                        lock_grace=lock_grace,
+                        locked_slot_indices=_locked_indices(body),
+                        lock_grace=bool(body.get("lock_grace", True)),
                     )
                     self._send_json(200, result)
                     return

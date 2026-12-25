@@ -170,6 +170,7 @@
     });
   }
   Object.assign(Nioh3, {
+    engine,
     localApi,
     request
   });

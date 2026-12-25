@@ -85,35 +85,44 @@ class ArchiveReader:
     def __init__(self, archive_dir: Path, number: int, expected_entries: int):
         self.archive_dir = archive_dir
         self.number = number
-        self.data = (archive_dir / f"archive_{number:02d}.bin").read_bytes()
-        names = (archive_dir / f"lfm_order_{number:02d}.bin").read_bytes()
-        sizes = (archive_dir / f"load_inf_{number:02d}.bin").read_bytes()
-
-        if (
-            self.data[:4] != b"LFMB"
-            or struct.unpack_from("<I", self.data, 4)[0] != 0
-            or struct.unpack_from("<Q", self.data, 8)[0] != expected_entries
-            or struct.unpack_from("<Q", self.data, 16)[0] != len(self.data)
-            or struct.unpack_from("<Q", self.data, 24)[0] != 4096
-        ):
+        data_path = archive_dir / f"archive_{number:02d}.bin"
+        self._size = data_path.stat().st_size
+        with data_path.open("rb") as f:
+            self._dir = f.read(32 + expected_entries * 32)
+        with (archive_dir / f"lfm_order_{number:02d}.bin").open("rb") as f:
+            names = f.read(12)
+        with (archive_dir / f"load_inf_{number:02d}.bin").open("rb") as f:
+            sizes = f.read(4)
+        header = struct.pack("<4sIQQQ", b"LFMB", 0, expected_entries, self._size, 4096)
+        if len(self._dir) != 32 + expected_entries * 32 or not self._dir.startswith(header):
             raise ValueError(f"Invalid LFMB header for archive_{number:02d}.bin")
-
-        if (
-            names[:4] != b"LFMO"
-            or struct.unpack_from("<I", names, 4)[0] != 1
-            or struct.unpack_from("<I", names, 8)[0] != expected_entries
-            or struct.unpack_from("<I", sizes, 0)[0] != expected_entries
-        ):
+        if names != struct.pack("<4sII", b"LFMO", 1, expected_entries) or sizes != struct.pack("<I", expected_entries):
             raise ValueError(f"Invalid companion header for archive_{number:02d}")
-
+        self._fh = data_path.open("rb")
         self.entries = expected_entries
+
+    @property
+    def data(self) -> bytes:
+        """Materialize the full archive only for callers explicitly requesting it."""
+        return Path(self._fh.name).read_bytes()
+
+    def close(self) -> None:
+        self._fh.close()
+
+    def __enter__(self) -> "ArchiveReader":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
 
     def get_bytes(self, ordinal: int) -> bytes:
         if not (0 <= ordinal < self.entries):
             raise IndexError(f"Ordinal {ordinal} out of range (0..{self.entries})")
-        at = 32 + ordinal * 32
-        start, length, stored, codec = struct.unpack_from("<QQQQ", self.data, at)
-        src = self.data[start : start + stored]
+        start, length, stored, codec = struct.unpack_from("<QQQQ", self._dir, 32 + ordinal * 32)
+        if start + stored > self._size:
+            raise ValueError(f"Invalid archive range for ordinal {ordinal}")
+        self._fh.seek(start)
+        src = self._fh.read(stored)
         if codec == 0:
             return src
         if codec == 1:
@@ -300,44 +309,27 @@ def load_game_data(archive_dir: Optional[Path] = None, use_cache: bool = True) -
         except Exception:
             pass
 
-    a03 = ArchiveReader(archive_dir, 3, 1534)
-    a17 = ArchiveReader(archive_dir, 17, 920)
+    with ArchiveReader(archive_dir, 3, 1534) as a03, ArchiveReader(archive_dir, 17, 920) as a17:
+        table_checks = {}
 
-    table_checks: Dict[str, Dict[str, object]] = {}
-    exact_all = True
-    tables: Dict[str, List[bytes]] = {}
-    for name, (ord_idx, count, width, tail, expected_sha) in PINNED_TABLES.items():
-        rows, ok, digest = _read_table(a03, ord_idx, count, width, tail, expected_sha)
-        tables[name] = rows
-        exact_all &= ok
-        table_checks[name] = {
-            "ordinal": ord_idx,
-            "rows": count,
-            "match": ok,
-            "sha256": digest,
-        }
+        def checked_rows(name, ordinal, count, width, tail, expected):
+            rows, ok, digest = _read_table(a03, ordinal, count, width, tail, expected)
+            table_checks[name] = {"ordinal": ordinal, "rows": count, "match": ok, "sha256": digest}
+            return rows
 
-    # Optional multiplier shards
-    opt_records: List[bytes] = []
-    opt_all_ok = True
-    for ord_idx, count, expected_sha in OPTIONAL_SHARDS:
-        rows, ok, digest = _read_table(a03, ord_idx, count, 32, 0, expected_sha)
-        opt_records.extend(rows)
-        opt_all_ok &= ok
-        table_checks[f"optional_{ord_idx}"] = {
-            "ordinal": ord_idx,
-            "rows": count,
-            "match": ok,
-            "sha256": digest,
-        }
+        tables = {name: checked_rows(name, *spec) for name, spec in PINNED_TABLES.items()}
+        opt_records = []
+        for ordinal, count, expected in OPTIONAL_SHARDS:
+            opt_records.extend(checked_rows(f"optional_{ordinal}", ordinal, count, 32, 0, expected))
 
-    joined = bytearray(b"\x00\x22\x04\x20")
-    joined.extend(struct.pack("<I", len(opt_records)))
-    for rec in opt_records:
-        joined.extend(rec)
-    joined_sha = _sha256_hex(bytes(joined))
+        # Decode zh-CN text bundles
+        texts: Dict[int, str] = {}
+        for bundle_ord in ZH_CN_BUNDLES:
+            _decode_text_bundle(a17.get_bytes(bundle_ord), texts)
+
+    header = struct.pack("<4sI", b"\x00\x22\x04\x20", len(opt_records))
+    joined_sha = _sha256_hex(header + b"".join(opt_records))
     joined_ok = joined_sha == OPTIONAL_JOINED_SHA256
-    exact_all &= opt_all_ok and joined_ok
     table_checks["optional_multiplier_joined"] = {
         "ordinal": "9 shards",
         "rows": len(opt_records),
@@ -345,18 +337,14 @@ def load_game_data(archive_dir: Optional[Path] = None, use_cache: bool = True) -
         "sha256": joined_sha,
     }
 
+    exact_all = all(check["match"] for check in table_checks.values())
+
     # Build params lookup matching Resources::param (base_i32 as f32 * factor_f32)
+    pack_f, unpack_f = struct.Struct("<f").pack, struct.Struct("<f").unpack
     params: Dict[int, float] = {}
     for rec in opt_records:
-        base_i32 = struct.unpack_from("<i", rec, 16)[0]
-        key_u32 = struct.unpack_from("<I", rec, 20)[0]
-        factor_f32 = struct.unpack_from("<f", rec, 24)[0]
-        params[key_u32] = struct.unpack("<f", struct.pack("<f", struct.unpack("<f", struct.pack("<f", float(base_i32)))[0] * factor_f32))[0]
-
-    # Decode zh-CN text bundles
-    texts: Dict[int, str] = {}
-    for bundle_ord in ZH_CN_BUNDLES:
-        _decode_text_bundle(a17.get_bytes(bundle_ord), texts)
+        base_i32, key_u32, factor_f32 = struct.unpack_from("<iIf", rec, 16)
+        params[key_u32] = unpack_f(pack_f(unpack_f(pack_f(float(base_i32)))[0] * factor_f32))[0]
 
     # Items
     items_by_id: Dict[int, bytes] = {}
@@ -389,18 +377,14 @@ def load_game_data(archive_dir: Optional[Path] = None, use_cache: bool = True) -
         mode_word = struct.unpack_from("<H", row, 80)[0]
         rarity_mults = struct.unpack_from("<6f", row, 40)
         ng_mults = struct.unpack_from("<3f", row, 68)
-        need_progress = struct.unpack_from("<H", row, 84)[0]
-        selector = struct.unpack_from("<H", row, 86)[0]
+        need_progress, selector = struct.unpack_from("<HH", row, 84)
         scroll_weights = struct.unpack_from("<4H", row, 88 + 2 * 59)
-        conflict_lo = struct.unpack_from("<I", grow, 84)[0]
-        conflict_hi = struct.unpack_from("<I", grow, 88)[0]
+        conflict_lo, conflict_hi = struct.unpack_from("<II", grow, 84)
 
         raw_name = texts.get(struct.unpack_from("<I", grow, 44)[0], "")
         template = texts.get(struct.unpack_from("<I", grow, 52)[0], "")
         argument = texts.get(struct.unpack_from("<I", grow, 56)[0], "")
-        name = _format_effect_name(raw_name, argument)
-        if not name:
-            name = f"未知词条 0x{eid:04X}"
+        name = _format_effect_name(raw_name, argument) or f"未知词条 0x{eid:04X}"
 
         is_star = (ext_flags & 0x08) != 0
         is_grace = (flags & 0x02) != 0

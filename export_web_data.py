@@ -1,4 +1,5 @@
-"""Export only the scroll tables used by the browser engine."""
+"""Export compact lossless scroll tables used by the browser engine."""
+from itertools import groupby
 import json
 import struct
 from pathlib import Path
@@ -8,14 +9,16 @@ from scroll_sim import SCROLL_ITEMS, u16_at, u32_at, f32_at
 
 PARAMS = (0x3AA3, 0x21B9, 0x6B48, 0x3BC3, 0x5893, 0x8B2A, 0x415, 0xA6D1,
           0xD56F, 0xAA65, 0x3472, 0x60CB, 0x32E1, 0x3534, 0xD254)
+EFFECT_FIELDS = (
+    "id row_index group_key category flags mode_word rarity_mults ng_mults "
+    "selector scroll_weights name is_star is_grace is_special conflict_lo "
+    "conflict_hi color_grade value_format"
+).split()
 
 
 def export(gd):
     ids = {0, 1, *gd.scroll_effect_ids, *gd.grace_effect_ids}
-    fields = ("id row_index group_key category flags mode_word rarity_mults ng_mults "
-              "selector scroll_weights name is_star is_grace is_special conflict_lo "
-              "conflict_hi color_grade value_format").split()
-    effects = [dict({k: getattr(e, k) for k in fields}, raw_row=list(e.raw_row[6:38]))
+    effects = [dict({k: getattr(e, k) for k in EFFECT_FIELDS}, raw_row=list(e.raw_row[6:38]))
                for e in gd.effects_in_order if e.id in ids]
     checks = gd.table_checks
     data = dict(
@@ -43,11 +46,66 @@ def export(gd):
     return data
 
 
+def pack_js(data):
+    dump = lambda obj: json.dumps(obj, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    effects = data["effects_in_order"]
+    # Store only byte columns that are nonzero in at least one record.
+    columns = [i for i in range(32) if any(e["raw_row"][i] for e in effects)]
+    pools = {"columns": columns}
+    indices = {}
+
+    def pool_idx(key, val):
+        index = indices.setdefault(key, {})
+        if val not in index:
+            index[val] = len(index)
+            pools.setdefault(key, []).append(val)
+        return index[val]
+
+    gc = data["group_conflicts"]
+    rows = []
+    for e in effects:
+        if tuple(gc.get(e["group_key"], (0, 0))) != (e["conflict_lo"], e["conflict_hi"]):
+            raise ValueError(f"Conflict flags differ for effect {e['id']}")
+        raw = tuple(e["raw_row"][i] for i in columns)
+        bits = int(e["is_star"]) | (int(e["is_grace"]) << 1) | (int(e["is_special"]) << 2)
+        rows.append([
+            e["id"], e["row_index"], e["group_key"], e["category"], e["flags"], e["mode_word"],
+            pool_idx("rarity_mults", tuple(e["rarity_mults"])),
+            pool_idx("ng_mults", tuple(e["ng_mults"])),
+            e["selector"],
+            pool_idx("scroll_weights", tuple(e["scroll_weights"])),
+            pool_idx("name", e["name"]), bits, e["color_grade"],
+            pool_idx("value_format", e["value_format"]),
+            pool_idx("raw_row", raw),
+        ])
+
+    curve = data["level_curve"]
+    deltas = [tuple(b - a for a, b in zip(x, y)) for x, y in zip(curve, curve[1:])]
+    packed = dict(
+        data,
+        effects_in_order=rows,
+        level_curve=[curve[0], [[sum(1 for _ in g), *d] for d, g in groupby(deltas)]],
+    )
+    return (
+        "globalThis.NIOH3_SCROLL_DATA=" + dump(packed) + ";\n"
+        "(()=>{const d=NIOH3_SCROLL_DATA,p=" + dump(pools) + ",c=d.group_conflicts,[f,rs]=d.level_curve,lc=[f];"
+        "for(const[n,...v]of rs)for(let i=0;i<n;i++)lc.push(lc[lc.length-1].map((x,j)=>x+v[j]));"
+        "d.level_curve=lc;"
+        "d.effects_in_order=d.effects_in_order.map(r=>{"
+        "const w=Array(32).fill(0);p.columns.forEach((c,i)=>w[c]=p.raw_row[r[14]][i]);"
+        "const[lo,hi]=c[r[2]]||[0,0],b=r[11];"
+        "return{id:r[0],row_index:r[1],group_key:r[2],category:r[3],flags:r[4],mode_word:r[5],"
+        "rarity_mults:p.rarity_mults[r[6]].slice(),ng_mults:p.ng_mults[r[7]].slice(),selector:r[8],"
+        "scroll_weights:p.scroll_weights[r[9]].slice(),name:p.name[r[10]],is_star:!!(b&1),is_grace:!!(b&2),"
+        "is_special:!!(b&4),conflict_lo:lo,conflict_hi:hi,color_grade:r[12],"
+        "value_format:p.value_format[r[13]],raw_row:w};});})();\n"
+    )
+
+
 if __name__ == "__main__":
     data = export(load_game_data())
     path = Path(__file__).parent / "web/data/scroll_data.js"
     path.parent.mkdir(exist_ok=True)
-    payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-    path.write_text("globalThis.NIOH3_SCROLL_DATA=" + payload + ";\n", encoding="utf-8", newline="\n")
+    path.write_text(pack_js(data), encoding="utf-8", newline="\n")
     print(path, path.stat().st_size, "bytes", len(data["effects_in_order"]), "effects",
           data["meta"]["tables_matched"], "/", data["meta"]["tables_total"])

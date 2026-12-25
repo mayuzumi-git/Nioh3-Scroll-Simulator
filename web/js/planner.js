@@ -57,11 +57,11 @@
   }
   const blocked = (e, node, i, protect) => i !== null && (node.locked.has(i) || protect && grace(e, node.state.slots[i]));
   function shift(locked, state, added) {
-    if (!added) return locked;
+    if (!added || !locked.size) return locked;
     const index = state.slots.indexOf(added);
     return new Set(Array.from(locked, i => i + Number(i >= index)));
   }
-  const key = (s, locked) => s.dedup_key() + "|" + Array.from(locked);
+  const key = (s, locked) => locked.size ? s.dedup_key() + "|" + Array.from(locked) : s.dedup_key();
   const elapsed = start => Math.round((performance.now() - start) * 10) / 10;
   function validateTargets(e, s, targets, indices = [], protect = true) {
     const errors = [],
@@ -127,7 +127,14 @@
       }],
       states_explored = 0,
       truncated = false;
-    function hit(x, rnd, path, source) {
+    function makePath(basePath, round, choice) {
+      return basePath.concat({
+        round,
+        choice,
+        label: choice === null ? "不替换" : "换槽位" + (choice + 1)
+      });
+    }
+    function hit(x, rnd, basePath, choice, source) {
       const id = x.effect_id,
         old = hits.get(id);
       if (!old) hits.set(id, {
@@ -137,16 +144,16 @@
         best_value: x.value,
         hit_count: 1,
         source,
-        path
+        path: makePath(basePath, rnd, choice)
       });else {
         old.hit_count++;
         if (x.roll > old.best_roll || x.roll === old.best_roll && rnd < old.earliest_round) {
           old.best_roll = x.roll;
           old.best_value = x.value;
-          if (rnd <= old.earliest_round) Object.assign(old, {
-            path,
-            source
-          });
+          if (rnd <= old.earliest_round) {
+            old.path = makePath(basePath, rnd, choice);
+            old.source = source;
+          }
         }
       }
     }
@@ -154,18 +161,19 @@
       const next = [];
       if (frontier.length > limit) truncated = true;
       for (const node of frontier.slice(0, limit)) {
+        if (round === max_depth && !e.finishing_eligible(node.state) && !e.painting_eligible(node.state)) {
+          states_explored++;
+          for (const [i, x] of e._alternatives(node.state, node.state.counter, false))
+            if (!blocked(e, node, i, protect)) hit(x, round, node.path, i, "洗出");
+          continue;
+        }
         const [choices,,,, branches] = e.predict_round_fast(node.state);
         if (!branches.length) truncated = true;
         states_explored++;
-        const path = choice => node.path.concat({
-          round,
-          choice,
-          label: choice === null ? "不替换" : "换槽位" + (choice + 1)
-        });
-        for (const [i, x] of choices) if (!blocked(e, node, i, protect)) hit(x, round, path(i), "洗出");
+        for (const [i, x] of choices) if (!blocked(e, node, i, protect)) hit(x, round, node.path, i, "洗出");
         for (const [i, state, added] of branches) {
           if (blocked(e, node, i, protect)) continue;
-          if (added) hit(added, round, path(i), "添画");
+          if (added) hit(added, round, node.path, i, "添画");
           if (round === max_depth) continue;
           const locked = shift(node.locked, state, added),
             k = key(state, locked);
@@ -174,7 +182,7 @@
             next.push({
               state,
               locked,
-              path: path(i)
+              path: makePath(node.path, round, i)
             });
           }
         }
@@ -249,23 +257,31 @@
   }
   function matchTargets(slots, targets, lower) {
     const found = new Map();
-    let drops = 0,
+    let usedMask = 0,
+      drops = 0,
       sum = 0;
-    for (const t of targets) {
+    for (let ti = 0; ti < targets.length; ti++) {
+      const t = targets[ti],
+        ids = t.effect_ids;
       let best = -1,
-        rank = null;
-      slots.forEach((x, i) => {
-        if (found.has(i) || !t.effect_ids.includes(x.effect_id) || x.roll < t.min_roll) return;
-        const score = [+!lower.has(x.effect_id), x.roll];
-        if (!rank || compare(score, rank) > 0) {
-          rank = score;
+        bestPref = -1,
+        bestRoll = -1;
+      for (let i = 0; i < slots.length; i++) {
+        if (usedMask & 1 << i) continue;
+        const x = slots[i];
+        if (x.roll < t.min_roll || (ids.length === 1 ? x.effect_id !== ids[0] : !ids.includes(x.effect_id))) continue;
+        const pref = +!lower.has(x.effect_id);
+        if (best < 0 || pref > bestPref || pref === bestPref && x.roll > bestRoll) {
+          bestPref = pref;
+          bestRoll = x.roll;
           best = i;
         }
-      });
+      }
       if (best >= 0) {
+        usedMask |= 1 << best;
         found.set(best, t);
-        sum += slots[best].roll;
-        drops += Number(lower.has(slots[best].effect_id));
+        sum += bestRoll;
+        drops += 1 - bestPref;
       }
     }
     return {
@@ -344,15 +360,16 @@
           break;
         }
         states_explored++;
-        const matched = lockMatched && !optimize ? matchTargets(st.slots, targets, lower).found : new Map();
+        const matched = lockMatched && !optimize ? matchTargets(st.slots, targets, lower).found : null;
         for (const [choice, state, added] of branches) {
           if (blocked(e, parent, choice, protect)) continue;
-          if (matched.has(choice)) {
+          if (matched?.has(choice)) {
             const old = st.slots[choice],
               x = state.slots[choice];
             if (!lower.has(old.effect_id) && (!matched.get(choice).effect_ids.includes(x.effect_id) || lower.has(x.effect_id) || x.roll <= old.roll)) continue;
           }
-          const locked = shift(parent.locked, state, added);
+          const locked = shift(parent.locked, state, added), k = key(state, locked);
+          if (seen.has(k)) continue;
           const {
               found,
               drops,
@@ -361,8 +378,6 @@
             } = matchTargets(state.slots, targets, lower),
             done = count === targets.length;
           if (optimal() && !(done && drops === minDrops)) continue;
-          const k = key(state, locked);
-          if (seen.has(k)) continue;
           const node = {
             parent,
             state,
@@ -390,10 +405,11 @@
             }
             if (!compare(tier, bestTier)) complete.push([optimize ? 0 : -sum, node]);
           }
-          node.score = (count - drops) * 100000 + count * 10000 + sum * 10 + (state.slots.length > s.slots.length ? 200 : 0) + state.pity * 5;
           if (optimize) {
             node.score = ((count - drops) * 10 + count) * 10 * unit + value;
             if (!done) detours.push([value, count - drops, count, node.id]);
+          } else {
+            node.score = (count - drops) * 100000 + count * 10000 + sum * 10 + (state.slots.length > s.slots.length ? 200 : 0) + state.pity * 5;
           }
           next.push(node);
         }

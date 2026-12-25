@@ -12,6 +12,7 @@ from pathlib import Path
 
 import save_reader
 from archive_loader import load_game_data
+from export_web_data import export
 from planner import build_effect_catalog
 from scroll_sim import ScrollEngine, ScrollState, reroll_seed, preserve_attempt, mode_gate, grace_mask, seed_mask
 from server import create_app_handler
@@ -27,6 +28,7 @@ for (const name of ['scroll_sim','planner','counter_infer','save_reader','local_
   require('./web/js/'+name+'.js');
 const e = new Nioh3.ScrollEngine();
 async function run([path,b]) {
+  if (path === 'tables') return globalThis.NIOH3_SCROLL_DATA;
   if (path === 'kat') {
     const key = Uint8Array.from({length:16}, (_,i)=>i);
     return Buffer.from(new Nioh3.RoundCipher(key).encrypt(key.map(x=>17*x))).toString('hex');
@@ -81,6 +83,8 @@ def main():
         tests.append([path, args])
         expected.append(result)
 
+    # Compare every unpacked field, including unused rows and padding bytes.
+    add("tables", None, json.loads(json.dumps(export(engine.gd))))
     vector = save_reader.RoundCipher(bytes(range(16))).encrypt(bytes(range(0, 256, 17))).hex()
     assert vector == "f9d96e1d6179a094d146667109a62059"
     add("kat", None, vector)

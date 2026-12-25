@@ -822,6 +822,7 @@ document.addEventListener("scroll", positionHelp, true);
 window.addEventListener("resize", hideHelp);
 
 let META = null;
+const catalogByName = new Map();
 // Keep the loaded input separate from the masked RNG seed and unsaved edits.
 let loadedSeed = "";
 let HISTORY = []; // [{label, state, prediction}]
@@ -895,7 +896,7 @@ function effectName(effect) {
 }
 
 function getCatItem(name) {
-  return META && META.effect_catalog ? META.effect_catalog.find((c) => c.name === name) : null;
+  return catalogByName.get(name);
 }
 
 function variantsConflict(v1, v2) {
@@ -953,6 +954,8 @@ function getEffectConflict(catItem) {
 async function loadMeta() {
   try {
     META = await detectMode();
+    catalogByName.clear();
+    for (const item of META.effect_catalog) catalogByName.set(item.name, item);
     $("scanLocal").classList.toggle("hidden", offline);
     const ok = META.exact_tables_match;
     $("planMaximize").disabled = !META.capabilities?.includes("maximize_values");
@@ -1261,7 +1264,6 @@ function syncInferRowStates() {
     }
   });
 }
-const valueEngine = new Nioh3.ScrollEngine();
 function valueChoices(input, filter) {
   const options = input.optionsList || [];
   const query = filter.normalize("NFKC").replace(/−/g, "-").trim();
@@ -1280,7 +1282,7 @@ function valueChoices(input, filter) {
 }
 
 function refreshValues(visible) {
-  const e = valueEngine, g = inferBase.rarity;
+  const e = Nioh3.engine, g = inferBase.rarity;
   const fixed = $("inferFixedValue");
   const values = [...new Set(visible.map(p => Nioh3.fixedOption(e,p).display_value).filter(Boolean))];
   if (fixed.dataset.values !== values.join(",")) {
@@ -1355,7 +1357,7 @@ function showOrigins() {
     refreshValues(visible);
   }
   $("prefill").onclick = () => {
-    const e = new Nioh3.ScrollEngine();
+    const e = Nioh3.engine;
     const rows = [...$("inferRows").children];
     let hasGrace = rows.slice(1).some(r => GRACE_NAMES.has(r.querySelector('[name="effect_name"]')?.value.trim()));
     let hasPh = rows.slice(1).some(r => r.querySelector('[name="effect_name"]')?.value.trim() === PLACEHOLDER_NAME);
@@ -1414,7 +1416,7 @@ function addObservation() {
     const kind = GRACE_NAMES.has(name) ? "grace" : name === PLACEHOLDER_NAME ? "placeholder" : "normal";
     slots.push({kind, index: rowEls[i].dataset.index, name});
   }
-  const engine = new Nioh3.ScrollEngine();
+  const engine = Nioh3.engine;
   let base = Nioh3.ScrollState.from_dict(inferBase);
   let rarity = inferBase.rarity;
   let unfinished = slots.some(s => s.kind === "placeholder") && engine.finishing_eligible(base);
@@ -1560,7 +1562,7 @@ function openInference() {
     $("inferForm").reset();
     refreshPlatform();
     $("inferMeta").textContent = `${inferBase.item_name} · 种子 ${loadedSeed} · R${inferBase.rarity} Lv.${inferBase.level}`;
-    const engine = new Nioh3.ScrollEngine();
+    const engine = Nioh3.engine;
     paths = Nioh3.psOrigins(engine, inferBase);
     $("inferOrigin").replaceChildren(new Option("自动核对可用来源", "auto"),
       ...paths.map(p => new Option(p.label, p.id)));
@@ -1700,7 +1702,7 @@ async function loadInference(match, uncertain) {
   try {
     // Recalculating every value at the new grade would overwrite retained
     // pre-upgrade values. The replay already contains complete slot records.
-    const e = new Nioh3.ScrollEngine();
+    const e = Nioh3.engine;
     const data = {state: match.state, prediction: e.predict_round(Nioh3.ScrollState.from_dict(match.state))};
     if (request !== inferRequest || !$("inferModal").open) return;
     HISTORY = [{label: "反推", ...data}];
@@ -1831,16 +1833,16 @@ function onSaveScrollsLoaded(res) {
 
 function renderSaveScrollTable() {
   const q = $("saveScrollFilter").value.trim().toLowerCase();
-  const list = SAVE_SCROLLS.filter((entry) => {
-    if (!q) return true;
+  const list = [];
+  SAVE_SCROLLS.forEach((entry, i) => {
+    if (!q) return list.push(i);
     const st = entry.state;
     const hay = [String(entry.inventory_slot + 1), st.item_name, String(st.seed), Nioh3.hex(st.seed, 8), st.seed_hex, String(st.displayed_seed), ...st.slots.map((s) => s.name)].join(" ").toLowerCase();
-    return hay.includes(q);
+    if (hay.includes(q)) list.push(i);
   });
   $("saveScrollCount").textContent = `${list.length}/${SAVE_SCROLLS.length}`;
-  $("saveScrollTableBody").innerHTML = list.map((entry) => {
-    const st = entry.state;
-    const origIdx = SAVE_SCROLLS.indexOf(entry);
+  $("saveScrollTableBody").innerHTML = list.map((origIdx) => {
+    const entry = SAVE_SCROLLS[origIdx], st = entry.state;
     const flags = [];
     if (entry.favorite) flags.push('<span class="badge badge-gold">喜好</span>');
     if (entry.protected) flags.push('<span class="badge badge-blue">保护</span>');

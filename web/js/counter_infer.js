@@ -332,43 +332,59 @@
           const [, rng] = reroll_seed(base.seed, base.rarity, i, c, []);
           if (category) rng.high_word();
           rng.high_word();
-          let a = 1;
-          for (let j = 0; j < rng.draws; j++) a = Math.imul(a, 69069);
-          filter.a[c] = a;
+          filter.a[c] = Stream.jumpA[rng.draws];
           filter.b[c] = rng.state;
         }
       }
-      const slots = [];
+      const slots = new Array(variant.length);
       const terms = variant.map((xs, i) => xs.map(x => ({
         x, weight: Math.imul(x.effect_id, Math.min(100, x.roll)),
         change: +(counted(i) && changed(x, i)),
         retry: Number(optional.has(i) && changed(x, i))
       })));
-      const required = [0], remaining = [0];
-      for (let i = terms.length - 1; i >= 0; i--) {
-        required.unshift(required[0] + Number(terms[i].every(t => t.change)));
-        remaining.unshift(remaining[0] + Number(terms[i].some(t => t.retry)));
+      const nTerms = terms.length;
+      const required = new Uint8Array(nTerms + 1), remaining = new Uint8Array(nTerms + 1);
+      for (let i = nTerms - 1; i >= 0; i--) {
+        required[i] = required[i + 1] + Number(terms[i].every(t => t.change));
+        remaining[i] = remaining[i + 1] + Number(terms[i].some(t => t.retry));
       }
       // Only successful hits need collision tracking. A later R5 boost can
       // separate equal sums, so replay each slot vector before merging.
       const hits = new Map();
+      const f0 = filters[0], a0 = f0.a, b0 = f0.b, al0 = f0.allowed, nFilters = filters.length;
+      let workLeft = budget.work, checksLeft = budget.checks;
       function visit(i, key, changes, retries) {
         if (changes + required[i] > limit || layer != null &&
             (retries > layer || retries + remaining[i] < layer)) return;
-        if (i < terms.length) {
-          for (const t of terms[i]) {
-            if (--budget.work < 0) truncated = true;
-            if (truncated) return;
+        while (i < nTerms && terms[i].length === 1) {
+          if (--workLeft < 0) { truncated = true; return; }
+          const t = terms[i][0];
+          slots[i++] = t.x;
+          key = (key + t.weight) >>> 0;
+          changes += t.change;
+          retries += t.retry;
+          if (changes + required[i] > limit || layer != null &&
+              (retries > layer || retries + remaining[i] < layer)) return;
+        }
+        if (i < nTerms) {
+          const ti = terms[i];
+          for (let k = 0; k < ti.length; k++) {
+            if (--workLeft < 0) { truncated = true; return; }
+            const t = ti[k];
             slots[i] = t.x;
             visit(i + 1, (key + t.weight) >>> 0, changes + t.change, retries + t.retry);
+            if (truncated) return;
           }
           return;
         }
         counters: for (let counter = Math.max(minimum, changes); counter <= limit; counter++) {
-          if (--budget.work < 0) { truncated = true; return; }
-          for (const f of filters)
+          if (--workLeft < 0) { truncated = true; return; }
+          if (!al0[(Math.imul(a0[counter], key) + b0[counter]) >>> 16]) continue;
+          for (let j = 1; j < nFilters; j++) {
+            const f = filters[j];
             if (!f.allowed[(Math.imul(f.a[counter], key) + f.b[counter]) >>> 16]) continue counters;
-          if (--budget.checks < 0) { truncated = true; return; }
+          }
+          if (--checksLeft < 0) { truncated = true; return; }
           let state = template.with({counter, slots: slots.slice()});
           if (e._alternatives(state, counter, false).some(([i, x]) => {
             const [ids, v] = observed.get(i);
@@ -424,6 +440,8 @@
         }
       }
       visit(0, 0, 0, 0);
+      budget.work = workLeft;
+      budget.checks = checksLeft;
     }
     if (truncated && !ps) throw Error("达到搜索预算，请补充数值或缩小最大洗练次数。");
     const matches = [...results.values()].sort((a, b) => a.original_counter - b.original_counter).map(({

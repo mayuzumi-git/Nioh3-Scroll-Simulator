@@ -10,7 +10,7 @@ from typing import Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 from scroll_sim import ScrollEngine, ScrollState, SlotState, u32_at, value_level
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TargetSpec:
     label: str
     effect_ids: FrozenSet[int]  # accept any of these IDs (e.g. A/B star pair)
@@ -59,6 +59,16 @@ def _is_grace_slot(engine: ScrollEngine, slot: SlotState) -> bool:
         return True
     eff = engine.gd.effects_by_id.get(slot.effect_id)
     return bool(eff.is_grace) if eff else False
+
+
+def _paint_insert_at(slots: Tuple[SlotState, ...], paint_ok: bool) -> Optional[int]:
+    return next((j for j, s in enumerate(slots) if s.is_grace), len(slots)) if paint_ok else None
+
+
+def _shift_locked(cur_locked: FrozenSet[int], added: Optional[SlotState], insert_at: Optional[int]) -> FrozenSet[int]:
+    if added is None or insert_at is None or not cur_locked:
+        return cur_locked
+    return frozenset(idx + 1 if idx >= insert_at else idx for idx in cur_locked)
 
 
 def _resolve_user_locked(
@@ -332,16 +342,17 @@ def scan_reachable(
             truncated = True
         for nid in frontier:
             _, _, _, _, cur_locked, st = nodes[nid]
-            choices, paint_ok, _, _, branches = engine.predict_round_fast(st)
-            if not branches:
-                truncated = True
+            if depth == max_depth and not engine.finishing_eligible(st) and not engine.painting_eligible(st):
+                choices = engine._alternatives(st, st.counter, False)
+                paint_ok = False
+                branches = ()
+            else:
+                choices, paint_ok, _, _, branches = engine.predict_round_fast(st)
+                if not branches:
+                    truncated = True
             states_explored += 1
 
-            insert_at = (
-                next((j for j, s in enumerate(st.slots) if s.is_grace), len(st.slots))
-                if paint_ok
-                else None
-            )
+            insert_at = _paint_insert_at(st.slots, paint_ok)
 
             # Record offered rerolls only on unlocked, unprotected slots
             for slot_idx, cand in choices:
@@ -358,12 +369,7 @@ def scan_reachable(
                         continue
                     if lock_grace and _is_grace_slot(engine, st.slots[choice_idx]):
                         continue
-                if added is not None and insert_at is not None:
-                    next_locked = frozenset(
-                        idx + 1 if idx >= insert_at else idx for idx in cur_locked
-                    )
-                else:
-                    next_locked = cur_locked
+                next_locked = _shift_locked(cur_locked, added, insert_at)
 
                 if added is not None:
                     new_nid = len(nodes)
@@ -389,18 +395,12 @@ def scan_reachable(
     def build_path(nid: int, final_choice: Optional[int], final_source: str, final_rnd: int) -> List[Dict[str, object]]:
         chain: List[Tuple[int, Optional[int]]] = []
         cur = nid
-        if final_source == "添画":
-            while cur > 0:
-                parent, rnd, ch, _, _, _ = nodes[cur]
-                chain.append((rnd, ch))
-                cur = parent
-            chain.reverse()
-        else:
-            while cur > 0:
-                parent, rnd, ch, _, _, _ = nodes[cur]
-                chain.append((rnd, ch))
-                cur = parent
-            chain.reverse()
+        while cur > 0:
+            parent, rnd, ch, _, _, _ = nodes[cur]
+            chain.append((rnd, ch))
+            cur = parent
+        chain.reverse()
+        if final_source != "添画":
             chain.append((final_rnd, final_choice))
         return [
             {
@@ -498,21 +498,20 @@ def _target_values(engine: ScrollEngine, state: ScrollState, targets: Sequence[T
 def _match_targets_on_state(slots, targets, lower):
     """Map each matched slot to its target, preferring the stronger version."""
     matched = {}
-    roll_sum = 0
-    drops = 0
+    roll_sum = drops = 0
     for t in targets:
         best = None
         for i, slot in enumerate(slots):
-            if i in matched or slot.effect_id not in t.effect_ids or slot.roll < t.min_roll:
+            if slot.effect_id not in t.effect_ids or slot.roll < t.min_roll or i in matched:
                 continue
             rank = (slot.effect_id not in lower, slot.roll)
             if best is None or rank > best[0]:
                 best = (rank, i)
         if best is not None:
-            _, i = best
+            (preferred, roll), i = best
             matched[i] = t
-            roll_sum += slots[i].roll
-            drops += slots[i].effect_id in lower
+            roll_sum += roll
+            drops += not preferred
     return matched, drops, roll_sum
 
 
@@ -617,6 +616,7 @@ def plan_reroll_sequence(
         solutions.append((-r0, 0))
     best_partial = (len(initial), r0, 0)
     states_explored = 0
+    init_n_slots = len(initial_state.slots)
 
     for rnd in range(1, max_rounds + 1):
         if best_tier[:2] == (min_drops, -ceiling):
@@ -632,47 +632,27 @@ def plan_reroll_sequence(
                 break
             states_explored += 1
 
-            # Determine which slots already match targets (to optionally lock)
-            matched = {}
-            if lock_matched_slots and not optimize:
-                matched, _, _ = _match_targets_on_state(st.slots, targets, lower)
-
-            # Insertion index used by scroll_sim when 添画 triggers on this state
-            insert_at = (
-                next((j for j, s in enumerate(st.slots) if s.is_grace), len(st.slots))
-                if paint_ok
-                else None
-            )
+            matched = _match_targets_on_state(st.slots, targets, lower)[0] if (lock_matched_slots and not optimize) else None
+            insert_at = _paint_insert_at(st.slots, paint_ok)
 
             for choice_idx, next_st, added in branches:
                 if choice_idx is not None:
-                    # Respect user-locked slots (including slot 2 / 三界六道指引)
                     if choice_idx in cur_locked:
                         continue
-                    # Respect dynamic Grace slot protection regardless of slot shifts
                     if lock_grace and _is_grace_slot(engine, st.slots[choice_idx]):
                         continue
 
-                if choice_idx in matched:
-                    old_s = st.slots[choice_idx]
-                    new_s = next_st.slots[choice_idx]
-                    target = matched[choice_idx]
-                    # A lower version is provisional. Never sacrifice a preferred
-                    # match for a higher roll of an unrelated or weaker effect.
-                    if old_s.effect_id not in lower and (
-                        new_s.effect_id not in target.effect_ids or new_s.effect_id in lower
-                        or new_s.roll <= old_s.roll
-                    ):
-                        continue
+                    if matched is not None and choice_idx in matched:
+                        old_s = st.slots[choice_idx]
+                        new_s = next_st.slots[choice_idx]
+                        target = matched[choice_idx]
+                        if old_s.effect_id not in lower and (
+                            new_s.effect_id not in target.effect_ids or new_s.effect_id in lower
+                            or new_s.roll <= old_s.roll
+                        ):
+                            continue
 
-                # Shift user-locked indices across 添画 insertion so newly painted slot is never accidentally locked
-                if added is not None and insert_at is not None:
-                    next_locked = frozenset(
-                        idx + 1 if idx >= insert_at else idx for idx in cur_locked
-                    )
-                else:
-                    next_locked = cur_locked
-
+                next_locked = _shift_locked(cur_locked, added, insert_at)
                 found, drops, rsum = _match_targets_on_state(next_st.slots, targets, lower)
                 mc = len(found)
                 complete = mc == n_targets
@@ -696,13 +676,13 @@ def plan_reroll_sequence(
                         solutions.clear()
                     if tier == best_tier:
                         solutions.append((0 if optimize else -rsum, new_nid))
-                # Even a complete low-tier node may lead to an upgrade later.
-                extra_slot_bonus = 200 if len(next_st.slots) > len(initial_state.slots) else 0
-                score = (mc - drops) * 100000 + mc * 10000 + rsum * 10 + extra_slot_bonus + next_st.pity * 5
                 if optimize:
                     score = ((mc - drops) * 10 + mc) * 10 * unit + points
                     if not complete:
                         detours.append((points, mc - drops, mc, new_nid))
+                else:
+                    extra_slot_bonus = 200 if len(next_st.slots) > init_n_slots else 0
+                    score = (mc - drops) * 100000 + mc * 10000 + rsum * 10 + extra_slot_bonus + next_st.pity * 5
                 next_candidates.append((score, new_nid))
 
         next_candidates.sort(key=lambda x: x[0], reverse=True)

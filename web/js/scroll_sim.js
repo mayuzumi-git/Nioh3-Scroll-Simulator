@@ -19,6 +19,14 @@
     const i = slots.findIndex(s => s.is_grace || s.is_placeholder);
     return i < 0 ? slots.length : i;
   };
+  // Up to 31 skipped draws, then category and effect tickets.
+  const jumpA = new Int32Array(34),
+    jumpB = new Uint32Array(jumpA.length);
+  jumpA[0] = 1;
+  for (let i = 1; i < jumpA.length; i++) {
+    jumpA[i] = mul(jumpA[i - 1], 69069);
+    jumpB[i] = mul(jumpB[i - 1], 69069) + 1 >>> 0;
+  }
   class Stream {
     constructor(state) {
       this.state = state >>> 0;
@@ -36,26 +44,38 @@
       return Stream.index_from_word(this.high_word(), len);
     }
   }
+  Stream.jumpA = jumpA;
   function draw_weighted(pool, rng) {
     if (!pool.length) throw Error("空词条池");
     let total = 1;
-    for (const [, w] of pool) total += w;
+    for (let i = 0; i < pool.length; i++) total += pool[i][1];
     if (total > 0xffffffff) throw Error("权重溢出");
     let t = rng.index(total);
-    for (const [id, w] of pool) {
-      if (t <= w) return id;
-      t -= w;
+    for (let i = 0; i < pool.length; i++) {
+      const row = pool[i];
+      if (t <= row[1]) return row[0];
+      t -= row[1];
     }
     throw Error("加权抽取失败");
   }
-  function reroll_seed(seed, grade, slot, counter, entries) {
+  function slotSum(slots) {
+    let sum = 0;
+    for (let i = 0; i < slots.length; i++) {
+      const x = slots[i];
+      sum = sum + mul(x.effect_id, x.roll < 100 ? x.roll : 100) >>> 0;
+    }
+    return sum;
+  }
+  function reroll_seed(seed, grade, slot, counter, entries = [], weighted = null) {
     if (slot < 0 || slot >= 7) throw Error("无效槽位索引: " + slot);
     const d = seed & MASK,
       c = counter & 65535;
     let state = d + c + mul(mul(grade, c), d >>> 16) + 7 * (slot << 16) >>> 0;
-    for (const [id, r] of entries) state = state + mul(id, Math.min(r, 100)) >>> 0;
-    const rng = new Stream(state);
-    for (let k = slot + c & 31; k; k--) rng.high_word();
+    if (weighted !== null) state = state + weighted >>> 0;
+    else for (const [id, r] of entries) state = state + mul(id, r < 100 ? r : 100) >>> 0;
+    const k = slot + c & 31,
+      rng = new Stream(mul(state, jumpA[k]) + jumpB[k]);
+    rng.draws = k;
     return [state, rng];
   }
   function preserve_attempt(seed, counter, threshold) {
@@ -167,10 +187,7 @@
       }, data);
     }
     with(changes) {
-      return new ScrollState({
-        ...this,
-        ...changes
-      });
+      return Object.assign(new ScrollState(this), changes);
     }
     static from_dict(data) {
       const state = new ScrollState({
@@ -182,7 +199,12 @@
       return state;
     }
     dedup_key() {
-      return [this.counter, this.rarity, this.pity, this.flags & 0x30000000, ...this.slots.map(s => [s.effect_id, s.roll, s.cat_flags & 127, s.eff_flags, s.slot_flag])].join(",");
+      let k = this.counter + "," + this.rarity + "," + this.pity + "," + (this.flags & 0x30000000);
+      for (let i = 0; i < this.slots.length; i++) {
+        const s = this.slots[i];
+        k += "," + s.effect_id + "," + s.roll + "," + (s.cat_flags & 127) + "," + s.eff_flags + "," + s.slot_flag;
+      }
+      return k;
     }
     to_dict(e) {
       const item = e.item(this.item_id),
@@ -214,8 +236,28 @@
         for (const [id, limits,, hard] of gd.category_rows) a[id] = id === 26 ? limits[g] : Math.min(limits[g], hard);
         return a;
       });
+      this.drawCaps = gd.rarity_roll_rows.map((_, g) =>
+        gd.category_rows.map(([id, limits,, hard]) => [id, Math.min(hard, limits[g])]).filter(([, c]) => c > 0));
+      this._used = new Uint8Array(32);
+      this.rollTable = gd.rarity_roll_rows.map(({lo, hi}) => {
+        const tbl = new Uint8Array(101), span = hi - lo, flo = f(lo);
+        for (let s = 0; s <= 100; s++) tbl[s] = int(f(flo + f(f(span * s) / 100))) & 255;
+        return tbl;
+      });
+      this._legalCache = new Map();
+      this._graces = new Map();
       this.pools = new Map();
-      this.rows = Object.fromEntries(gd.effects_in_order.map(e => [e.id, new DataView(Uint8Array.from(e.raw_row).buffer)]));
+      this.rows = Object.fromEntries(gd.effects_in_order.map(e => {
+        const dv = new DataView(Uint8Array.from(e.raw_row).buffer);
+        return [e.id, {
+          col: dv.getUint16(0, true),
+          base: dv.getInt16(2, true),
+          lo: dv.getInt16(4, true),
+          hi: dv.getInt16(6, true),
+          upper: !!(e.raw_row[26] & 16),
+          starBit: e.raw_row[26] >> 1 & 4
+        }];
+      }));
     }
     item(id) {
       const item = this.gd.meta.scroll_items.find(i => i.id === id);
@@ -258,22 +300,33 @@
       return int(f(this.weight_factor(e, ng, g) * f(100 * (e.scroll_weights[col - 59] || 0))));
     }
     grace_pool(id, g, mask) {
-      const ng = this.item(id).playthrough;
-      return this.gd.effects_in_order.filter(e => e.is_grace && mode_gate(e.flags, e.mode_word, -1, false, mask)).map(e => [e.id, int(f(this.weight_factor(e, ng, g) * 1000))]).filter(r => r[1] > 0);
+      const key = id + ":" + g + ":" + mask;
+      if (!this._graces.has(key)) {
+        const ng = this.item(id).playthrough, pool = [];
+        for (const e of this.gd.effects_in_order) {
+          if (!e.is_grace || !mode_gate(e.flags, e.mode_word, -1, false, mask)) continue;
+          const weight = int(f(this.weight_factor(e, ng, g) * 1000));
+          if (weight > 0) pool.push([e.id, weight]);
+        }
+        this._graces.set(key, pool);
+      }
+      return this._graces.get(key).map(row => row.slice());
     }
     roll_from_indices(g, j, k) {
-      const {
-        lo,
-        hi
-      } = this.gd.rarity_roll_rows[g];
-      return int(f(f(lo) + f(f((hi - lo) * (j + k + (j === k ? 10 : 0))) / 100))) & 255;
+      return this.rollTable[g][j + k + (j === k ? 10 : 0)];
     }
     legalRolls(g, extra = null) {
+      const ck = g + ":" + extra;
+      if (this._legalCache.has(ck)) return this._legalCache.get(ck).slice();
       const rolls = new Set();
-      for (const grade of new Set([g, extra])) if (grade != null)
+      for (const grade of new Set([g, extra])) if (grade != null) {
+        const tbl = this.rollTable[grade];
         for (let j = 0; j < 46; j++) for (let k = 0; k < 46; k++)
-          rolls.add(this.roll_from_indices(grade, j, k));
-      return [...rolls].sort((a, b) => a - b);
+          rolls.add(tbl[j + k + (j === k ? 10 : 0)]);
+      }
+      const res = [...rolls].sort((a, b) => a - b);
+      this._legalCache.set(ck, res.slice());
+      return res;
     }
     // The material can raise the level without updating an untouched slot.
     priorValues(slot, grade, level) {
@@ -308,20 +361,17 @@
       return [...groups.values()].sort((a,b) => a.color_grade - b.color_grade || a.raw_value - b.raw_value);
     }
     roll(g, rng) {
-      return this.roll_from_indices(g, rng.index(46), rng.index(46));
+      // 65535 * 46 is exact even in f32, and the divisor is 2^16.
+      return this.roll_from_indices(g, rng.high_word() * 46 >>> 16, rng.high_word() * 46 >>> 16);
     }
     normalize_slot(id, roll, level) {
-      // Exported byte zero corresponds to raw_row[6].
       const e = this.effects[id],
-        row = this.rows[id],
-        r = Math.min(100, roll),
-        upper = e.raw_row[26] & 16;
-      const base = row.getInt16(2, true),
-        lo = row.getInt16(4, true),
-        hi = row.getInt16(6, true);
-      const scale = f((this.gd.level_curve[level]?.[row.getUint16(0, true)] ?? 0) * f(.001));
+        {col, base, lo, hi, upper} = this.rows[id],
+        r = roll < 100 ? roll : 100;
+      if (upper && r < 80) return [e.group_key, e.category, base];
+      const scale = f((this.gd.level_curve[level]?.[col] ?? 0) * f(.001));
       const t = upper ? f((r - 80) / 20) : f(r * f(.01));
-      return [e.group_key, e.category, upper && r < 80 ? base : int(f(base + f(scale * f(lo + f((hi - lo) * t)))))];
+      return [e.group_key, e.category, int(f(base + f(scale * f(lo + f((hi - lo) * t)))))];
     }
     _get_fast_candidates(id, g, col, req = null) {
       const key = [id, g, col, req].join(",");
@@ -338,6 +388,7 @@
         if (weight) out.push({
           ...e,
           effect_id: e.id,
+          ticket: [e.id, weight],
           weight
         });
       }
@@ -384,7 +435,7 @@
     }
     _make_slot(id, roll, g, level, index, extra = 0, slot_flag = 0) {
       const [key, cat, val] = this.normalize_slot(id, roll, value_level(g, level));
-      return new SlotState(key, id, val, roll, cat | (index === 0 ? 64 : 0), extra | this.effects[id].raw_row[26] >> 1 & 4, slot_flag);
+      return new SlotState(key, id, val, roll, cat | (index === 0 ? 64 : 0), extra | this.rows[id].starBit, slot_flag);
     }
     stage_generate(item_id, raw, g, level, revision = 2, calamity_extra = false, masterpiece = "auto") {
       revision = revision || 2;
@@ -413,18 +464,28 @@
       }
       const slots = [],
         caps = this.capacities(g),
-        prior = [];
+        prior = new Set();
+      let lo = 0, hi = 0;
       // Occupied Grace slots consume no random effect or roll draws.
       for (let i = 0; i < n - start; i++) {
         const reqSpecial = item_id === CALAMITY && i === 1;
-        const select = star => this._get_fast_candidates(item_id, g, 59, [star, reqSpecial]).filter(c => caps[c.category] > 0 && !prior.some(p => this.conflict(p, c))).map(c => [c.id, c.weight]);
+        const select = star => {
+          const pool = [];
+          for (const c of this._get_fast_candidates(item_id, g, 59, [star, reqSpecial])) {
+            if (caps[c.category] > 0 && !(lo & c.conflict_lo) && !(hi & c.conflict_hi) && !prior.has(c.group_key))
+              pool.push(c.ticket);
+          }
+          return pool;
+        };
         let pool = select(stars.has(i));
         if (!pool.length && stars.has(i)) pool = select(false);
         if (!pool.length) throw Error("初始生成槽位 " + i + " 词条池为空");
         const id = draw_weighted(pool, rng),
           roll = this.roll(g, rng),
           e = this.effects[id];
-        prior.push(e);
+        prior.add(e.group_key);
+        lo |= e.conflict_lo;
+        hi |= e.conflict_hi;
         caps[e.category]--;
         slots.push(this._make_slot(id, roll, g, level, i, 0, Number(reqSpecial)));
       }
@@ -454,43 +515,59 @@
       });
     }
     _replacement_pool(s, target, prior, reveal, g, allow_special = true) {
-      const caps = this.capacities(g),
-        used = Array(32).fill(0),
-        groups = new Set(prior);
-      s.slots.forEach((slot, i) => {
-        if (i === target) return;
-        groups.add(slot.group_key);
-        if (!(slot.eff_flags & 3)) {
-          used[slot.category]++;
-          caps[slot.category]--;
-        }
-      });
+      const caps = this.caps[g],
+        used = this._used,
+        slots = s.slots,
+        n = slots.length,
+        gc = this.gd.group_conflicts;
+      used.fill(0);
       let lo = 0,
         hi = 0;
-      for (const key of groups) {
-        const [l, h] = this.conflicts(key);
-        lo |= l;
-        hi |= h;
+      for (let i = 0; i < prior.length; i++) {
+        const c = gc[prior[i]];
+        if (c) { lo |= c[0]; hi |= c[1]; }
       }
-      const old = s.slots[target]?.effect_id,
-        pool = [];
-      const req = allow_special && s.slots[target]?.is_special_slot ? [false, true] : null;
-      for (const c of this.candidates(s, reveal, g, req)) if (c.id !== old && caps[c.category] > 0 && !groups.has(c.group_key) && !(lo & c.conflict_lo) && !(hi & c.conflict_hi)) pool.push([c.id, c.weight]);
-      return [target < s.slots.length && this.category_pool(g, used).length > 0, pool];
+      for (let i = 0; i < n; i++) {
+        if (i === target) continue;
+        const slot = slots[i],
+          c = gc[slot.group_key];
+        if (c) { lo |= c[0]; hi |= c[1]; }
+        if (!(slot.eff_flags & 3)) used[slot.category]++;
+      }
+      const old = slots[target]?.effect_id,
+        pool = [],
+        req = allow_special && slots[target]?.is_special_slot ? [false, true] : null,
+        cands = this.candidates(s, reveal, g, req);
+      outer: for (let j = 0; j < cands.length; j++) {
+        const c = cands[j],
+          gk = c.group_key;
+        if (c.id === old || used[c.category] >= caps[c.category] || lo & c.conflict_lo || hi & c.conflict_hi) continue;
+        for (let i = 0; i < prior.length; i++) if (prior[i] === gk) continue outer;
+        for (let i = 0; i < n; i++) if (i !== target && slots[i].group_key === gk) continue outer;
+        pool.push(c.ticket);
+      }
+      let draw = false;
+      if (target < n) {
+        const dc = this.drawCaps[g];
+        for (let i = 0; i < dc.length; i++) if (used[dc[i][0]] < dc[i][1]) { draw = true; break; }
+      }
+      return [draw, pool];
     }
-    replace_slot(s, target, counter, prior, reveal, g = s.rarity, allow_special = true) {
-      const [, rng] = reroll_seed(s.seed, g, target, counter, s.slots.map(x => [x.effect_id, x.roll]));
+    replace_slot(s, target, counter, prior, reveal, g = s.rarity, allow_special = true, weighted = null) {
+      const [, rng] = reroll_seed(s.seed, g, target, counter, [], weighted ?? slotSum(s.slots));
       const [category, pool] = this._replacement_pool(s, target, prior, reveal, g, allow_special);
       if (category) rng.high_word();
       return this._make_slot(draw_weighted(pool, rng), this.roll(g, rng), g, s.level, target, 0, s.slots[target]?.slot_flag ?? 0);
     }
     _alternatives(s, counter, first, reveal = true) {
-      const masterpiece = first && s.slots.some(x => x.is_placeholder);
-      const prior = [],
+      const masterpiece = first && s.slots.some(x => x.is_placeholder),
+        weighted = slotSum(s.slots),
+        prior = [],
         offers = [];
-      for (const [i, x] of s.slots.entries()) {
+      for (let i = 0; i < s.slots.length; i++) {
+        const x = s.slots[i];
         if (x.is_locked || x.is_grace || x.is_placeholder) continue;
-        const cand = this.replace_slot(s, i, counter, prior, reveal, s.rarity, !first || masterpiece);
+        const cand = this.replace_slot(s, i, counter, prior, reveal, s.rarity, !first || masterpiece, weighted);
         if (first && cand.is_star && !(masterpiece && x.is_star)) return [[i, cand]];
         offers.push([i, cand]);
         prior.push(cand.group_key);
@@ -726,7 +803,7 @@
     cmp,
     actionLabel,
     insertAt,
-    value_level, formatValue, parseValue, valueColors,
+    value_level, formatValue, parseValue, valueColors, slotSum,
     assembly_seed,
     seed_mask,
     grace_mask,

@@ -123,39 +123,44 @@
 
   function forward(e, p, parsed, limit, rounds, budget) {
     const {options, observed} = parsed;
-    const allowed = options.map(v => new Set(v.flat().map(x => x.effect_id + ":" + x.roll)));
-    const matches = new Map(), seen = new Set();
-    function visit(s, history) {
+    const allowed = options.map(v => new Set(v.flat().map(x => x.effect_id * 256 + x.roll)));
+    const matches = new Map(), seen = new Set(), history = [];
+    function visit(s) {
       if (--budget < 0) return false;
+      if (s.rarity > p.base.rarity || s.slots.length > options.length) return true;
       const key = s.dedup_key();
       if (seen.has(key)) return true;
       seen.add(key);
-      if (s.rarity > p.base.rarity || s.slots.length > options.length) return true;
       const possible = s.rarity === p.base.rarity && s.slots.length === options.length &&
-        s.slots.every((x,i) => allowed[i].has(x.effect_id + ":" + x.roll));
+        s.slots.every((x, i) => allowed[i].has(x.effect_id * 256 + x.roll));
       if (!possible && s.counter === limit) return true;
-      const [offers,,,, branches] = e.predict_round_fast(s);
-      if (possible && offers.length === observed.size && offers.every(([i,x]) => {
+      const [offers,,,, branches] = s.counter < limit ? e.predict_round_fast(s) : [e._alternatives(s, s.counter, false), false, 0, 0, []];
+      if (possible && offers.length === observed.size && offers.every(([i, x]) => {
         const pair = observed.get(i);
         return pair && (!pair[0] || pair[0].has(x.effect_id)) && (pair[1] == null || pair[1] === x.value);
       })) {
         const state = replay(e, s, rounds);
         if (state) {
-          const sum = s.slots.reduce((n,x) => n + Math.imul(x.effect_id, Math.min(100,x.roll)),0) >>> 0;
+          const sum = Nioh3.slotSum(s.slots);
           if (!matches.has(s.counter)) matches.set(s.counter, {
-            original_counter:s.counter, counter:state.counter, state:state.to_dict(e),
-            history, variants:0, sums:new Set(), ambiguous:false
+            original_counter: s.counter, counter: state.counter, state: state.to_dict(e),
+            history: history.slice(), variants: 0, sums: new Set(), ambiguous: false
           });
           const hit = matches.get(s.counter);
           hit.sums.add(sum);
           hit.ambiguous = ++hit.variants > 1;
         }
       }
-      if (s.counter < limit) for (const [choice, next] of branches)
-        if (!visit(next, [...history, choice])) return false;
+      if (s.counter < limit) for (let i = 0; i < branches.length; i++) {
+        const [choice, next] = branches[i];
+        history.push(choice);
+        const ok = visit(next);
+        history.pop();
+        if (!ok) return false;
+      }
       return true;
     }
-    if (!visit(p.start, [])) return null;
+    if (!visit(p.start)) return null;
     return [...matches.values()].sort((a,b) => a.original_counter - b.original_counter)
       .map(({sums,...m}) => ({...m, distinct_S:sums.size}));
   }

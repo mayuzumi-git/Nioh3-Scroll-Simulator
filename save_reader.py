@@ -145,20 +145,19 @@ class RoundCipher:
         s1 ^= rk[1]
         s2 ^= rk[2]
         s3 ^= rk[3]
-
-        for r in range(1, 10):
-            base = r * 4
-            n0 = t0[s0 & 0xFF] ^ t1[(s1 >> 8) & 0xFF] ^ t2[(s2 >> 16) & 0xFF] ^ t3[s3 >> 24] ^ rk[base]
-            n1 = t0[s1 & 0xFF] ^ t1[(s2 >> 8) & 0xFF] ^ t2[(s3 >> 16) & 0xFF] ^ t3[s0 >> 24] ^ rk[base + 1]
-            n2 = t0[s2 & 0xFF] ^ t1[(s3 >> 8) & 0xFF] ^ t2[(s0 >> 16) & 0xFF] ^ t3[s1 >> 24] ^ rk[base + 2]
-            n3 = t0[s3 & 0xFF] ^ t1[(s0 >> 8) & 0xFF] ^ t2[(s1 >> 16) & 0xFF] ^ t3[s2 >> 24] ^ rk[base + 3]
-            s0, s1, s2, s3 = n0, n1, n2, n3
-
-        n0 = (sb[s0 & 0xFF] | (sb[(s1 >> 8) & 0xFF] << 8) | (sb[(s2 >> 16) & 0xFF] << 16) | (sb[s3 >> 24] << 24)) ^ rk[40]
-        n1 = (sb[s1 & 0xFF] | (sb[(s2 >> 8) & 0xFF] << 8) | (sb[(s3 >> 16) & 0xFF] << 16) | (sb[s0 >> 24] << 24)) ^ rk[41]
-        n2 = (sb[s2 & 0xFF] | (sb[(s3 >> 8) & 0xFF] << 8) | (sb[(s0 >> 16) & 0xFF] << 16) | (sb[s1 >> 24] << 24)) ^ rk[42]
-        n3 = (sb[s3 & 0xFF] | (sb[(s0 >> 8) & 0xFF] << 8) | (sb[(s1 >> 16) & 0xFF] << 16) | (sb[s2 >> 24] << 24)) ^ rk[43]
-        return _PACK_4I(n0, n1, n2, n3)
+        for base in range(4, 40, 4):
+            s0, s1, s2, s3 = (
+                t0[s0 & 0xFF] ^ t1[(s1 >> 8) & 0xFF] ^ t2[(s2 >> 16) & 0xFF] ^ t3[s3 >> 24] ^ rk[base],
+                t0[s1 & 0xFF] ^ t1[(s2 >> 8) & 0xFF] ^ t2[(s3 >> 16) & 0xFF] ^ t3[s0 >> 24] ^ rk[base + 1],
+                t0[s2 & 0xFF] ^ t1[(s3 >> 8) & 0xFF] ^ t2[(s0 >> 16) & 0xFF] ^ t3[s1 >> 24] ^ rk[base + 2],
+                t0[s3 & 0xFF] ^ t1[(s0 >> 8) & 0xFF] ^ t2[(s1 >> 16) & 0xFF] ^ t3[s2 >> 24] ^ rk[base + 3],
+            )
+        return _PACK_4I(
+            (sb[s0 & 0xFF] | (sb[(s1 >> 8) & 0xFF] << 8) | (sb[(s2 >> 16) & 0xFF] << 16) | (sb[s3 >> 24] << 24)) ^ rk[40],
+            (sb[s1 & 0xFF] | (sb[(s2 >> 8) & 0xFF] << 8) | (sb[(s3 >> 16) & 0xFF] << 16) | (sb[s0 >> 24] << 24)) ^ rk[41],
+            (sb[s2 & 0xFF] | (sb[(s3 >> 8) & 0xFF] << 8) | (sb[(s0 >> 16) & 0xFF] << 16) | (sb[s1 >> 24] << 24)) ^ rk[42],
+            (sb[s3 & 0xFF] | (sb[(s0 >> 8) & 0xFF] << 8) | (sb[(s1 >> 16) & 0xFF] << 16) | (sb[s2 >> 24] << 24)) ^ rk[43],
+        )
 
     def encrypt_int_xor(self, block_bytes: bytes) -> int:
         return int.from_bytes(self.encrypt(block_bytes), "little")
