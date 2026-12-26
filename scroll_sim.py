@@ -671,9 +671,9 @@ class ScrollEngine:
         self._get_fast_candidates(item_id, grade, column, stage_req)
         return self._fast_tuples_cache[key]
 
-    def get_theoretical_reroll_pool(self, state: ScrollState, locked=()) -> List[Dict[str, object]]:
-        """All effects in the legal reroll pool for this scroll's reveal weight column."""
-        col = self.weight_slot(state.item_id, state.mode, True)
+    def get_theoretical_reroll_pool(self, state: ScrollState, locked=(), special_rules=True) -> List[Dict[str, object]]:
+        """All effects in the legal reroll pool for the selected rule."""
+        col = self.weight_slot(state.item_id, state.mode, special_rules)
         cands = self._get_fast_candidates(state.item_id, state.rarity, col, None)
         locked_groups = [s.group_key for s in state.slots if s.is_locked]
         locked_lo = 0
@@ -687,7 +687,7 @@ class ScrollEngine:
         guides = []
         for i, slot in enumerate(state.slots):
             if i not in locked and not slot.is_locked and slot.is_special_slot:
-                _, pool = self._replacement_pool(state, i, [], True, state.rarity)
+                _, pool = self._replacement_pool(state, i, [], special_rules, state.rarity)
                 ids = {eid for eid, _ in pool}
                 guides = [c for c in self._get_fast_candidates(state.item_id, state.rarity, col, (False, True))
                           if c.effect_id in ids]
@@ -1043,15 +1043,34 @@ class ScrollEngine:
             "grace_name": geff.name,
         }
 
+    def search_round(self, state: ScrollState, rule_mode: str, offers_only: bool = False):
+        """Merge actions after each rule has independently resolved prior-group exclusions."""
+        if rule_mode not in ("both", "on", "off"):
+            raise ValueError("无效的特殊规则模式")
+        enabled = rule_mode != "off"
+        choices = self._alternatives(state, state.counter, False, enabled)
+        rules = [enabled] * (len(choices) + 1)  # Skip once, then one flag per replacement.
+        if rule_mode == "both":
+            other = self._alternatives(state, state.counter, False, False)
+            for j, pair in enumerate(other):
+                if pair != choices[j]:
+                    choices.append(pair)
+                    rules.append(False)
+        if offers_only:
+            return choices, False, 0, 0, (), rules
+        return (*self.predict_round_fast(state, choices=choices), rules)
+
     def predict_round_fast(
-        self, state: ScrollState, preserved: bool = False
+        self, state: ScrollState, preserved: bool = False, special_rules: bool = True, *,
+        choices: Optional[List[Tuple[int, SlotState]]] = None,
     ) -> Tuple[List[Tuple[int, SlotState]], bool, int, int, List[Tuple[Optional[int], ScrollState, Optional[SlotState]]]]:
         """Fast inner-loop round prediction for BFS/beam planner.
 
         Returns (choices, painting_success, draw, threshold, branches).
         Each branch is (choice_slot_or_None, next_state, painting_added_slot_or_None).
         """
-        choices = self._alternatives(state, state.counter, False)
+        if choices is None:
+            choices = self._alternatives(state, state.counter, False, special_rules)
         has_ft = self.finishing_eligible(state)
         if has_ft and self.finishing_blocked(state):
             return choices, False, 0, 0, []
@@ -1087,9 +1106,9 @@ class ScrollEngine:
 
         return choices, paint_ok, draw, thresh, branches
 
-    def predict_round(self, state: ScrollState, preservation_threshold: int = 0) -> Dict[str, object]:
+    def predict_round(self, state: ScrollState, preservation_threshold: int = 0, special_rules: bool = True) -> Dict[str, object]:
         preserved = preserve_attempt(state.seed, state.counter, preservation_threshold)
-        choices, paint_ok, draw, threshold, branches = self.predict_round_fast(state, preserved)
+        choices, paint_ok, draw, threshold, branches = self.predict_round_fast(state, preserved, special_rules)
         has_ft = self.finishing_eligible(state)
         eligible = not has_ft and self.painting_eligible(state)
         if not eligible:
@@ -1128,6 +1147,7 @@ class ScrollEngine:
         ]
         return {
             "counter": state.counter,
+            "special_rules": special_rules,
             "next_counter": next_counter,
             "attempts": state.attempts,
             "attempt_preserved": preserved,

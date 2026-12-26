@@ -115,13 +115,13 @@ def _conflict(engine, a, b):
     return a.group_key == b.group_key or bool(lo & other_lo or hi & other_hi)
 
 
-def _offer_filters(engine, state, observations):
+def _offer_filters(engine, state, observations, special_rules):
     """Exact high-word intervals for consecutive known offers, including f32 rounding."""
     prior, filters = [], []
     for i, (ids, _) in observations.items():
         if not ids:
             break
-        category, pool = engine._replacement_pool(state, i, prior, True, state.rarity)
+        category, pool = engine._replacement_pool(state, i, prior, special_rules, state.rarity)
         total = 1 + sum(w for _, w in pool)
         allowed = bytearray(65536)
         groups = set()
@@ -189,7 +189,7 @@ def _after_skip(engine, state, painting):
                    flags=state.flags | 0x20000000)
 
 
-def infer_counter(engine: ScrollEngine, base: ScrollState, rows, max_counter=100, followup=None):
+def infer_counter(engine: ScrollEngine, base: ScrollState, rows, max_counter=100, followup=None, special_rules=True):
     start = perf_counter()
     limit = _number(max_counter, "最大洗练次数", 0, 65535)
     if limit is None:
@@ -247,7 +247,7 @@ def infer_counter(engine: ScrollEngine, base: ScrollState, rows, max_counter=100
     for variant in product(*options):
         template = replace(base, slots=tuple(v[0] for v in variant),
                            flags=base.flags | (0x20000000 if added else 0))
-        filters = _offer_filters(engine, template, observed)
+        filters = _offer_filters(engine, template, observed, special_rules)
         if not filters:
             continue
         sums, collisions, alternatives = {}, {}, defaultdict(list)
@@ -274,14 +274,14 @@ def infer_counter(engine: ScrollEngine, base: ScrollState, rows, max_counter=100
                 checks += 1
                 if checks > 30_000:
                     raise ValueError("符合条件的组合过多，请多填几个候选词条或缩小次数范围。")
-                offers = engine._alternatives(state, counter, False)
+                offers = engine._alternatives(state, counter, False, special_rules)
                 if not _matches(offers, observed):
                     continue
                 if next_names:
                     state = _after_skip(engine, state, painting)
                     if state is None:
                         continue
-                    following = engine._alternatives(state, state.counter, False)
+                    following = engine._alternatives(state, state.counter, False, followup.get("special_rules", special_rules))
                     if any(engine.gd.effects_by_id[s.effect_id].name != next_names[i]
                            for i, s in following if i in next_names):
                         continue

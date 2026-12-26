@@ -20,7 +20,7 @@ def _parse_int(s: str) -> int:
 def _format_scroll(state_dict: dict) -> str:
     lines = [
         f"绘卷: {state_dict['item_name']} ({state_dict['item_hex']}) | R{state_dict['rarity']} | Lv.{state_dict['level']} | Rev.{state_dict['revision']}",
-        f"Seed: {state_dict['displayed_seed']} ({state_dict['seed_hex']}) | Mode: {state_dict['mode']} | 权重列(非揭秘/揭秘): {state_dict['weight_col_nonreveal']}/{state_dict['weight_col_reveal']}",
+        f"Seed: {state_dict['displayed_seed']} ({state_dict['seed_hex']}) | Mode: {state_dict['mode']} | 权重列(特殊规则关/开): {state_dict['weight_col_nonreveal']}/{state_dict['weight_col_reveal']}",
         f"Counter: {state_dict['counter']} | 添画Pity: {state_dict['pity']} | 尝试次数: {state_dict['attempts']} | 添画完成: {state_dict['painting_done']}",
         "当前词条:",
     ]
@@ -74,7 +74,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="仁王3 绘卷洗词条模拟器 CLI")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    def add_scroll_args(p):
+    def add_scroll_args(p, search=False):
         p.add_argument("--seed", required=True, help="绘卷 Seed（十进制或 0x 十六进制）")
         p.add_argument("--item", default="0xD523", help="绘卷 ID (默认 0xD523 战界)")
         p.add_argument("--rarity", type=int, default=5, choices=[3, 4, 5])
@@ -84,17 +84,19 @@ def main() -> None:
         p.add_argument("--revision", type=int, default=2, choices=[1, 2])
         p.add_argument("--calamity-extra", action="store_true", help="战界深度 > 20")
         p.add_argument("--stage-one", action="store_true", help="使用初始掉落态（跳过 R4 首通揭秘）")
+        p.add_argument("--rules", choices=["both", "on", "off"] if search else ["on", "off"],
+                       default="both" if search else "on", help="特殊规则（both 混搜，on 开启，off 关闭）")
         p.add_argument("--json", action="store_true", help="输出 JSON")
 
     p_inspect = sub.add_parser("inspect", help="查看种子初始词条与下一轮可选洗练项")
     add_scroll_args(p_inspect)
 
     p_scan = sub.add_parser("scan", help="扫描前 N 轮可达词条与最短洗出路径")
-    add_scroll_args(p_scan)
+    add_scroll_args(p_scan, search=True)
     p_scan.add_argument("--depth", type=int, default=3)
 
     p_plan = sub.add_parser("plan", help="规划多目标词条的洗练顺序")
-    add_scroll_args(p_plan)
+    add_scroll_args(p_plan, search=True)
     p_plan.add_argument("--targets", nargs="+", required=True, help="目标词条名称或 0xID 列表")
     p_plan.add_argument("--max-rounds", type=int, default=12)
     p_plan.add_argument("--maximize-values", action="store_true", help="追求极限，优先提高目标数值")
@@ -120,7 +122,7 @@ def main() -> None:
         state = engine.finalize_first_clear(state)
 
     if args.cmd == "inspect":
-        pred = engine.predict_round(state)
+        pred = engine.predict_round(state, special_rules=args.rules == "on")
         if args.json:
             print(json.dumps({"state": state.to_dict(engine), "prediction": pred}, ensure_ascii=False, indent=2))
             return
@@ -134,7 +136,7 @@ def main() -> None:
         return
 
     if args.cmd == "scan":
-        res = scan_reachable(engine, state, max_depth=args.depth)
+        res = scan_reachable(engine, state, max_depth=args.depth, rule_mode=args.rules)
         if args.json:
             print(json.dumps(res, ensure_ascii=False, indent=2))
             return
@@ -142,7 +144,7 @@ def main() -> None:
         print(f"理论合法词条池: {res['theoretical_pool_count']} | 前 {res['max_depth']} 轮可达: {res['reachable_count']} (星号: {res['reachable_star_count']})")
         print("\n可达星号词条 (前 20):")
         for x in [r for r in res["reachable"] if r["star"]][:20]:
-            pstr = " -> ".join(p["label"] for p in x["path"])
+            pstr = " -> ".join(("开·" if p["special_rules"] else "关·") + p["label"] for p in x["path"])
             print(f"  R{x['earliest_round']} [{x['source']}] {x['name']} ({x['effect_hex']}) 最佳分位={x['best_roll']}% 路径: {pstr}")
         return
 
@@ -156,6 +158,7 @@ def main() -> None:
             state,
             targets,
             max_rounds=args.max_rounds,
+            rule_mode=args.rules,
             beam_width=args.beam,
             maximize_values=args.maximize_values,
             locked_slot_indices=locked_indices,
@@ -182,11 +185,12 @@ def main() -> None:
         print(f"找到方案: {sol['rounds']} 轮 | 命中 {sol['matched_count']}/{len(targets)} | 耗时 {res['elapsed_ms']} ms")
         for st in sol["steps"]:
             extra = f" | 添画+{st['painting_effect']['name']}({st['painting_effect']['roll']}%)" if st["painting_effect"] else ""
+            rule = "开" if st["special_rules"] else "关"
             if st["chosen_effect"]:
                 ce = st["chosen_effect"]
-                print(f"  第 {st['round']:2d} 轮: {st['action_label']} -> {ce['name']} (分位 {ce['roll']}%){extra}")
+                print(f"  第 {st['round']:2d} 轮: 规则{rule} · {st['action_label']} -> {ce['name']} (分位 {ce['roll']}%){extra}")
             else:
-                print(f"  第 {st['round']:2d} 轮: 不替换词条{extra}")
+                print(f"  第 {st['round']:2d} 轮: 规则{rule} · 不替换词条{extra}")
 
 
 if __name__ == "__main__":

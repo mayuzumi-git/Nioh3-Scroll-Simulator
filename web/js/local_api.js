@@ -31,9 +31,11 @@
   async function localApi(path, b = {}) {
     const e = engine,
       pres = Number(b.preservation_threshold ?? 0);
-    const predict = (s, p = pres) => ({
+    const enabled = b.special_rules ?? true;
+    if (typeof enabled !== "boolean") throw Error("特殊规则必须为布尔值");
+    const predict = (s, p = pres, rules = enabled) => ({
       state: s.to_dict(e),
-      prediction: e.predict_round(s, p)
+      prediction: e.predict_round(s, p, rules)
     });
     switch (path) {
       case "/api/meta":
@@ -43,7 +45,7 @@
             ...e.gd.meta,
             server_version: "static",
             archive_dir: "",
-            capabilities: ["save_reader", "slot_lock", "dynamic_grace_lock", "scan_slot_lock", "infer_counter", "infer_followup", "value_tiers", "maximize_values"],
+            capabilities: ["save_reader", "slot_lock", "dynamic_grace_lock", "scan_slot_lock", "infer_counter", "infer_followup", "value_tiers", "maximize_values", "special_rules"],
             effect_catalog,
             star_families: effect_catalog.filter(x => x.star)
           };
@@ -69,21 +71,25 @@
       case "/api/ps_calibrate":
         return Nioh3.calibrate(e, b);
       case "/api/infer_counter":
-        return inferCounter(e, ScrollState.from_dict(b.base_state), b.rows, b.max_counter, b.followup);
+        return inferCounter(e, ScrollState.from_dict(b.base_state), b.rows, b.max_counter, b.followup, null, enabled);
     }
     const locked = (b.lock_slot_indices ?? []).map(Number),
       protect = !!(b.lock_grace ?? true);
     if (b.lock_slot2) locked.push(1);
     const s = b.state && ScrollState.from_dict(b.state);
     switch (path) {
+      case "/api/predict":
+        return e.predict_round(s, 0, enabled);
       case "/api/step":
         {
+          const nextRules = b.next_special_rules ?? enabled;
+          if (typeof nextRules !== "boolean") throw Error("特殊规则必须为布尔值");
           const choice = b.choice == null ? null : Number(b.choice);
-          const branch = e.predict_round(s, pres).branches.find(x => x.choice === choice);
+          const branch = e.predict_round(s, pres, enabled).branches.find(x => x.choice === choice);
           if (!branch) throw Error("无效的选择槽位: " + choice);
           return {
             applied_branch: branch,
-            ...predict(ScrollState.from_dict(branch.next_state))
+            ...predict(ScrollState.from_dict(branch.next_state), pres, nextRules)
           };
         }
       case "/api/recalc":
@@ -109,12 +115,12 @@
           };
         }
       case "/api/scan":
-        return scanReachable(e, s, b.max_depth, b.max_states_per_depth, locked, protect);
+        return scanReachable(e, s, b.max_depth, b.max_states_per_depth, locked, protect, b.rule_mode);
       case "/api/plan":
         {
           const specs = targets(b.targets ?? []);
           if (!specs.length) throw Error("请至少选择一个目标词条");
-          return planRerollSequence(e, s, specs, b.max_rounds, b.beam_width, 3, b.lock_matched_slots, locked, protect, !!b.maximize_values);
+          return planRerollSequence(e, s, specs, b.max_rounds, b.beam_width, 3, b.lock_matched_slots, locked, protect, !!b.maximize_values, b.rule_mode);
         }
       default:
         throw Error("未找到接口");

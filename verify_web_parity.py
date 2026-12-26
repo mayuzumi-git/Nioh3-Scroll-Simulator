@@ -350,6 +350,51 @@ def main():
             api("finishing_touches", state=dict(s, slots=slots, rarity=4))
         base = engine.stage_generate(0xd523, 42, 5, 200, 2, True)
         state = base.to_dict(engine)
+        # PC #7: the observed slot 4 identifies column 59 uniquely.
+        first = api("init", seed=484810172, rarity=4, level=188, calamity_extra=False,
+                    masterpiece="no", special_rules=False)
+        assert first["state"]["slots"][1]["special_slot"]
+        off = first["prediction"]
+        assert (off["rerolls"][2]["name"], off["rerolls"][2]["value"]) == ("精力恢复速度", 75)
+        assert api("predict", state=first["state"], special_rules=True)["rerolls"][2]["name"] == "冲刺精力消耗降低"
+        observed = observed_rows(engine, ScrollState.from_dict(first["state"]), ScrollState.from_dict(first["state"]))
+        for x in off["rerolls"]:
+            observed[x["slot"]].update(cand_name=x["name"], cand_value=x["value"])
+        assert api("infer_counter", base_state=first["state"], rows=observed, max_counter=0,
+                   special_rules=False)["matches"]
+        assert not api("infer_counter", base_state=first["state"], rows=observed, max_counter=0)["matches"]
+
+        # Mixed steps must replay under their own rules, including the full offer list.
+        start = api("init", seed=5)["state"]
+        wanted = [by_name[n] for n in ("体之深奥", "刚之深奥")]
+        for mode, expected_rounds in (("on", 5), ("off", 6), ("both", 4)):
+            opts = {} if mode == "both" else {"rule_mode": mode}
+            sol = api("plan", state=start, targets=wanted, **opts)["solutions"][0]
+            assert sol["rounds"] == expected_rounds
+            assert {x["special_rules"] for x in sol["steps"]} == ({True, False} if mode == "both" else {mode == "on"})
+            current = start
+            for step in sol["steps"]:
+                enabled = step["special_rules"]
+                assert step["offered"] == api("predict", state=current, special_rules=enabled)["rerolls"]
+                after = api("step", state=current, choice=step["choice"], special_rules=enabled,
+                            next_special_rules=not enabled)
+                assert after["prediction"]["special_rules"] != enabled
+                assert after["state"] == step["state_after"]
+                current = after["state"]
+            assert current == sol["final_state"]
+            scan = api("scan", state=start, max_depth=2, **opts)
+            for hit in scan["reachable"]:
+                current = ScrollState.from_dict(start)
+                for step in hit["path"]:
+                    if mode != "both":
+                        assert step["special_rules"] == (mode == "on")
+                    pred = engine.predict_round(current, special_rules=step["special_rules"])
+                    branch = next(b for b in pred["branches"] if b["choice"] == step["choice"])
+                    current = ScrollState.from_dict(branch["next_state"])
+                actual = branch["painting_effect"] if hit["source"] == "添画" else next(
+                    x for x in pred["rerolls"] if x["slot"] == step["choice"])
+                assert actual["effect_id"] == hit["effect_id"]
+
         api("scan", state=state, max_depth=3)
         api("scan", state=state, max_depth=5, max_states_per_depth=50, lock_slot2=True, lock_grace=True)
         api("plan", state=state, targets=[by_name[n] for n in ("体之深奥", "刚之深奥")])

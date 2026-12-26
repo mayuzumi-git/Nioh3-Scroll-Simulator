@@ -96,7 +96,7 @@
         // Initial painting pity is unknown. Only count observed failures.
         state = state.with({pity: Math.min(255, state.pity + 1)});
       }
-      const offers = e._alternatives(state, state.counter, false);
+      const offers = e._alternatives(state, state.counter, false, round.special_rules ?? true);
       if (!Array.isArray(round.names) || round.names.length !== offers.length || !round.names.some(Boolean))
         throw Error(label + " 请按可洗槽位顺序至少填写一个候选。");
       if (offers.some(([, x], i) => round.names[i] && round.names[i] !== e.effects[x.effect_id].name))
@@ -181,10 +181,10 @@
     });
   }
 
-  function forward(e, p, parsed, limit, rounds, budget) {
+  function forward(e, p, parsed, limit, rounds, specialRules, budget) {
     const {options, observed} = parsed;
     const allowed = options.map(v => new Set(v.flat().map(x => x.effect_id * 256 + x.roll)));
-    const matches = new Map(), seen = new Set(), history = [];
+    const matches = new Map(), seen = new Set(), history = [], historyRules = [];
     function visit(s) {
       if (--budget < 0) return false;
       if (s.rarity > p.base.rarity || s.slots.length > options.length) return true;
@@ -194,7 +194,9 @@
       const possible = s.rarity === p.base.rarity && s.slots.length === options.length &&
         s.slots.every((x, i) => allowed[i].has(x.effect_id * 256 + x.roll));
       if (!possible && s.counter === limit) return true;
-      const [offers,,,, branches] = s.counter < limit ? e.predict_round_fast(s) : [e._alternatives(s, s.counter, false), false, 0, 0, []];
+      // Earlier unobserved rounds can use either rule, but an observation
+      // must match one complete set of offers under the selected rule.
+      const offers = possible && e._alternatives(s, s.counter, false, specialRules);
       if (possible && offers.length === observed.size && offers.every(([i, x]) => {
         const pair = observed.get(i);
         return pair && (!pair[0] || pair[0].has(x.effect_id)) && (pair[1] == null || pair[1] === x.value);
@@ -204,18 +206,22 @@
           const sum = Nioh3.slotSum(s.slots);
           if (!matches.has(s.counter)) matches.set(s.counter, {
             original_counter: s.counter, counter: state.counter, state: state.to_dict(e),
-            history: history.slice(), variants: 0, sums: new Set(), ambiguous: false
+            history: history.slice(), history_rules: historyRules.slice(), variants: 0, sums: new Set(), ambiguous: false
           });
           const hit = matches.get(s.counter);
           hit.sums.add(sum);
           hit.ambiguous = ++hit.variants > 1;
         }
       }
-      if (s.counter < limit) for (let i = 0; i < branches.length; i++) {
+      if (s.counter >= limit) return true;
+      const [,,,, branches, rules] = e.search_round(s, "both");
+      for (let i = 0; i < branches.length; i++) {
         const [choice, next] = branches[i];
         history.push(choice);
+        historyRules.push(rules[i]);
         const ok = visit(next);
         history.pop();
+        historyRules.pop();
         if (!ok) return false;
       }
       return true;
@@ -310,13 +316,13 @@
         const parsed = Nioh3.parseRows(e, p.base, body.rows, p.id, !!body.flexible, sameMode, fixed);
         partial ||= !!parsed.locked.size;
         if (!correction && limit <= 5 && p.start && (!rowGrace || rowGrace === p.grace)) {
-          const hits = forward(e, p, parsed, limit, rounds, 20000);
+          const hits = forward(e, p, parsed, limit, rounds, body.special_rules ?? true, 100000);
           if (hits) {
             record(p, hits, "forward");
             continue;
           }
         }
-        reverse.push({origin:p.id, rounds, parsed, p, corrected:!!correction, budget:{work:40000000, checks:30000}});
+        reverse.push({origin:p.id, rounds, special_rules:body.special_rules, parsed, p, corrected:!!correction, budget:{work:40000000, checks:30000}});
       } catch (err) { failed(p, err); }
     }
     const layers = Math.max(0, ...reverse.map(x => x.parsed.optional.size));

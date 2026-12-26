@@ -399,6 +399,7 @@
   #inferResults { max-height: 220px; overflow: auto; }
   .infer-result { justify-content: space-between; padding: 6px; border-bottom: 1px solid var(--border); }
   #inferRun { min-width: 100px; }
+  .infer-same input:focus-visible, #ruleMode:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
   .infer-same { flex-direction: row; gap: 4px; align-items: center; cursor: pointer; }
   #inferNext { margin: 10px 0; border-top: 1px solid var(--border); }
   #inferModal [hidden] { display: none; }
@@ -592,6 +593,7 @@
         <h2 style="margin:0">词条对照
           <span class="help-tip" tabindex="0" data-tip="数字为数值和分位。每次通关洗练次数加一，替换的槽位会影响后续候选。">?</span>
         </h2>
+        <label class="infer-same"><input id="simRules" type="checkbox" checked onchange="changeRules()">本轮应用特殊规则</label>
         <div id="paintingStatusBadge"></div>
       </div>
       <div id="scrollMeta" class="kv-strip"></div>
@@ -651,6 +653,13 @@
       </div>
 
       <div class="form-grid">
+        <label><span>特殊规则 <span class="help-tip" tabindex="0" data-tip="规划和扫描共用此选项。混合搜索允许每轮切换，按方案标记在进场前选择。">?</span></span>
+          <select id="ruleMode" onchange="resetRuleResults()">
+            <option value="both">混合搜索（推荐）</option>
+            <option value="on">始终开启</option>
+            <option value="off">始终关闭</option>
+          </select>
+        </label>
         <label>最大轮数
           <input id="planMaxRounds" type="number" min="1" max="25" value="12">
         </label>
@@ -678,7 +687,7 @@
     <div class="card">
       <div class="row-actions" style="justify-content:space-between">
         <h2 style="margin:0">可达词条扫描
-          <span class="help-tip" tabindex="0" data-tip="扫描未来几轮内可洗出或添画出的词条及最快路径，遵循上方槽位保护设置。">?</span>
+          <span class="help-tip" tabindex="0" data-tip="扫描未来几轮内可洗出或添画出的词条及最快路径，遵循上方特殊规则和槽位保护设置。">?</span>
         </h2>
         <div class="row-actions">
           <label style="flex-direction:row;align-items:center;gap:5px">扫描轮数
@@ -738,8 +747,9 @@
       </div>
       <div class="row-actions" style="margin-top:8px">
         <b>第 1 轮</b>
+        <label class="infer-same"><input type="checkbox" id="inferRules" checked>本轮应用特殊规则</label>
         <span class="help-tip" tabindex="0" data-tip="按实机顺序从槽 2 依次填写当前词条（恩宠与未完成的杰作也可直接选择），4～6 条词条将末尾留空；数值和颜色选填，至少填写第一个可洗槽的本轮候选。">?</span>
-        <button type="button" class="small" id="prefill">补全初始词条</button>
+        <button type="button" class="small" id="prefill" disabled>补全初始词条</button>
       </div>
       <div class="infer-line infer-head" aria-hidden="true">
         <span>槽</span><span>当前词条</span><span>数值 / 颜色</span><span>本轮候选</span>
@@ -859,7 +869,7 @@ async function detectMode() {
     try {
       const response = await fetch("/api/meta", {signal: controller.signal, cache: "no-store"});
       const meta = response.ok && await response.json();
-      if (Array.isArray(meta?.capabilities) && meta.table_checks && meta.effect_catalog) {
+      if (Array.isArray(meta?.capabilities) && meta.capabilities.includes("special_rules") && meta.table_checks && meta.effect_catalog) {
         offline = false;
         return meta;
       }
@@ -1428,7 +1438,7 @@ function readRound(section) {
     const pos = Number(section.dataset.paintInsertPos ?? names.length);
     names.splice(Math.min(names.length, Math.max(0, pos)), 0, section.querySelector(".paint-offer").value.trim());
   }
-  return {names, painted, painting: painted ? section.querySelector(".paint-name").value.trim() : "",
+  return {names, special_rules: section.querySelector(".round-rules").checked, painted, painting: painted ? section.querySelector(".paint-name").value.trim() : "",
     finish: section.querySelector(".finish").value};
 }
 function addObservation() {
@@ -1488,6 +1498,7 @@ function addObservation() {
     <label ${unfinished ? "" : "hidden"}>通关自动点睛
       <select class="finish"><option value="none">自动推算（无需填写）</option><option value="failure">失败</option><option value="success">成功升阶</option></select>
     </label>
+    <label class="infer-same"><input type="checkbox" class="round-rules" checked>本轮应用特殊规则</label>
     <label class="infer-same paint-choice"><input class="painted" type="checkbox">这次新增了添画词条</label>
     <div class="round-change"></div>
     <div class="form-grid offers"></div>
@@ -1496,6 +1507,7 @@ function addObservation() {
       <label>新增槽的候选<input class="paint-offer" data-names placeholder="选填"></label>
     </div>`;
   history.append(section);
+  section.querySelector(".round-rules").checked = section.previousElementSibling?.querySelector(".round-rules").checked ?? $("inferRules").checked;
   const find = selector => section.querySelector(selector);
   for (const field of fields) {
     const label = document.createElement("label");
@@ -1609,6 +1621,7 @@ function openInference() {
     $("inferNext").replaceChildren();
     resetInference();
     $("inferForm").reset();
+    $("inferRules").checked = $("simRules").checked;
     refreshPlatform();
     $("inferMeta").textContent = `${inferBase.item_name} · 种子 ${loadedSeed} · R${inferBase.rarity} Lv.${inferBase.level}`;
     const engine = Nioh3.engine;
@@ -1707,7 +1720,7 @@ $("inferForm").addEventListener("submit", async event => {
   try {
     // PS calibration always uses the bundled engine, including on the Python site.
     const r = await Nioh3.request("/api/ps_calibrate", {
-      base_state: inferBase, rows, flexible: true, rounds, max_counter: $("inferMax").value.trim(),
+      base_state: inferBase, rows, flexible: true, rounds, special_rules: $("inferRules").checked, max_counter: $("inferMax").value.trim(),
       origin: $("inferOrigin").value, fixed: correction ? "" : $("inferFixed").value, fixed_override: correction,
       fixed_value: $("inferFixedValue").value, same_mode: $("inferMode").value
     });
@@ -1729,7 +1742,7 @@ $("inferForm").addEventListener("submit", async event => {
       el.innerHTML = `<b>${esc(m.label)}${fixedRoll} · 洗练 ${rounds.length ? m.original_counter + " → " : ""}${m.counter} 次</b>${m.ambiguous ? '<span>隐藏分位有多组</span>' : ''}<button type="button" class="small">${uncertain ? "试算此组" : "载入"}</button>`;
       if (m.history?.length) {
         const path = document.createElement("span");
-        path.textContent = "可达路径 · " + m.history.map(i => i == null ? "跳过" : "换槽 " + (i+1)).join(" → ");
+        path.textContent = "可达路径 · " + m.history.map((i,j) => ruleLabel(m.history_rules[j]) + "·" + (i == null ? "跳过" : "换槽 " + (i+1))).join(" → ");
         el.append(path);
       }
       el.querySelector("button").onclick = () => loadInference(m, uncertain);
@@ -1761,7 +1774,8 @@ async function loadInference(match, uncertain) {
     // Recalculating every value at the new grade would overwrite retained
     // pre-upgrade values. The replay already contains complete slot records.
     const e = Nioh3.engine;
-    const data = {state: match.state, prediction: e.predict_round(Nioh3.ScrollState.from_dict(match.state))};
+    const enabled = $("inferNext").lastElementChild?.querySelector(".round-rules").checked ?? $("inferRules").checked;
+    const data = {state: match.state, prediction: e.predict_round(Nioh3.ScrollState.from_dict(match.state), 0, enabled)};
     if (request !== inferRequest || !$("inferModal").open) return;
     HISTORY = [{label: "反推", ...data}];
     HIST_IDX = 0;
@@ -1946,15 +1960,39 @@ async function loadSaveScrollIntoSim(idx) {
   }
 }
 
+const ruleLabel = enabled => enabled ? "开" : "关";
+
+async function changeRules() {
+  const cur = currentEntry(), input = $("simRules");
+  if (!cur) return;
+  input.disabled = true;
+  try {
+    const prediction = await api("/api/predict", "POST", {state: cur.state, special_rules: input.checked});
+    if (cur !== currentEntry()) return;
+    cur.prediction = prediction;
+    showMsg("");
+    renderSim();
+  } catch (error) {
+    if (currentEntry() === cur) {
+      input.checked = cur.prediction.special_rules;
+      showMsg("无法切换特殊规则，" + error.message, "err");
+    }
+  } finally {
+    input.disabled = false;
+  }
+}
+
 async function doStep(choice) {
   const cur = currentEntry();
   if (!cur) return;
   try {
-    const data = await api("/api/step", "POST", { state: cur.state, choice });
-    if (currentEntry() !== cur) return;
+    if ($("simRules").disabled) return;
+    const enabled = cur.prediction.special_rules;
+    const data = await api("/api/step", "POST", { state: cur.state, choice, special_rules: enabled });
+    if (currentEntry() !== cur || cur.prediction.special_rules !== enabled) return;
     const label = choice === null ? "跳过" : `槽${choice + 1}`;
     HISTORY = HISTORY.slice(0, HIST_IDX + 1);
-    HISTORY.push({ label: `R${HISTORY.length}:${label}`, state: data.state, prediction: data.prediction });
+    HISTORY.push({ label: `R${HISTORY.length}:${ruleLabel(enabled)}·${label}`, state: data.state, prediction: data.prediction });
     HIST_IDX = HISTORY.length - 1;
     renderSim();
     const ft = data.applied_branch.finishing_touches_result;
@@ -1973,7 +2011,7 @@ async function applyManualMeta() {
   const paintDone = $("manualPaintingDone").value === "1";
   st.flags = paintDone ? ((st.flags | 0x20000000) >>> 0) : ((st.flags & ~0x20000000) >>> 0);
   try {
-    const data = await api("/api/recalc", "POST", { state: st });
+    const data = await api("/api/recalc", "POST", { state: st, special_rules: cur.prediction.special_rules });
     if (currentEntry() !== cur) return;
     HISTORY = HISTORY.slice(0, HIST_IDX + 1);
     HISTORY.push({ label: "改状态", state: data.state, prediction: data.prediction });
@@ -1994,6 +2032,7 @@ function renderSim() {
   if (!cur) return;
   const st = cur.state;
   const pred = cur.prediction;
+  $("simRules").checked = pred.special_rules;
 
   if ($("inferModal").open) {
     resetInference();
@@ -2227,6 +2266,14 @@ function showPlanOrigin() {
   box.textContent = `方案起点 · ${start.label} · 洗练 ${start.state.counter} 次 · ${targetNames.join("、")}${same ? "" : " · 起点已变更"}`;
 }
 
+function resetRuleResults() {
+  LAST_PLAN = LAST_SCAN = null;
+  showPlanOrigin();
+  $("planResult").replaceChildren();
+  $("scanSummary").replaceChildren();
+  for (const id of ["scanFilterRow", "scanTableWrap", "theoPoolWrap"]) $(id).classList.add("hidden");
+}
+
 async function runPlan() {
   const cur = currentEntry();
   if (!cur) return;
@@ -2237,6 +2284,7 @@ async function runPlan() {
     $("planResult").innerHTML = `<div class="notice warn">请先选择目标词条</div>`;
     return;
   }
+  const ruleMode = $("ruleMode").value;
   const btn = $("btnPlan");
   btn.disabled = true; btn.textContent = "规划中...";
   $("planResult").innerHTML = `<div class="notice info">搜索中...</div>`;
@@ -2248,16 +2296,17 @@ async function runPlan() {
       beam_width: parseInt($("planBeam").value, 10) || 350,
       lock_matched_slots: $("planLockMatched").checked,
       maximize_values: $("planMaximize").checked,
+      rule_mode: ruleMode,
       lock_slot2: $("planLockSlot2").checked,
       lock_slot_indices: [...LOCKED_SLOTS].sort((a, b) => a - b),
       lock_grace: $("planLockGrace").checked,
     });
-    if (currentEntry() !== cur) return;
+    if (currentEntry() !== cur || $("ruleMode").value !== ruleMode) return;
     LAST_PLAN = {...plan, start: cur, targetNames};
     showPlanOrigin();
     renderPlanResult();
   } catch (e) {
-    if (currentEntry() === cur) $("planResult").innerHTML = `<div class="notice err">${esc(e.message)}</div>`;
+    if (currentEntry() === cur && $("ruleMode").value === ruleMode) $("planResult").innerHTML = `<div class="notice err">${esc(e.message)}</div>`;
   } finally {
     btn.disabled = false; btn.textContent = "规划顺序";
   }
@@ -2314,7 +2363,7 @@ function renderPlanResult() {
       const actText = ce ? `${esc(st.action_label)} → ${ce.star ? '★ ' : ''}${effectName(ce)} (${ce.roll}%)` : "不替换";
       const shiftNote = st.grace_shifted ? ` <span style="color:var(--purple);font-size:11px">[恩宠 ${st.grace_shifted.from + 1}→${st.grace_shifted.to + 1}]</span>` : "";
       const paint = st.painting_effect ? `${st.painting_effect.star ? '★ ' : ''}${effectName(st.painting_effect)} (${st.painting_effect.roll}%)${shiftNote}` : "—";
-      return `<tr><td>R${st.round}</td><td class="mono">${st.counter_before}→${st.counter_after}</td><td>${actText}</td><td>${paint}</td></tr>`;
+      return `<tr><td>R${st.round}</td><td><span class="badge ${st.special_rules ? "badge-gray" : "badge-gold"}">${ruleLabel(st.special_rules)}</span></td><td class="mono">${st.counter_before}→${st.counter_after}</td><td>${actText}</td><td>${paint}</td></tr>`;
     }).join("");
     return `
       <div style="margin-top:8px;border:1px solid var(--border);border-radius:8px;padding:8px 10px">
@@ -2323,7 +2372,7 @@ function renderPlanResult() {
           <button class="small primary" onclick="loadPlanIntoSim(${si})">载入演练</button>
         </div>
         ${quality}
-        <div class="table-wrap"><table><thead><tr><th>轮</th><th>洗练次数</th><th>操作</th><th>添画</th></tr></thead><tbody>${rows}</tbody></table></div>
+        <div class="table-wrap"><table><thead><tr><th>轮</th><th>特殊规则</th><th>洗练次数</th><th>操作</th><th>添画</th></tr></thead><tbody>${rows}</tbody></table></div>
       </div>
     `;
   }).join("");
@@ -2339,14 +2388,20 @@ async function loadPlanIntoSim(solIdx) {
   if (startIndex < 0) return;
   const newHist = HISTORY.slice(0, startIndex + 1);
   let state = plan.start.state;
+  const steps = plan.solutions[solIdx].steps;
   try {
-    for (const step of plan.solutions[solIdx].steps) {
-      const res = await api("/api/step", "POST", { state, choice: step.choice });
+    // A timeline node displays the offers for its outgoing action.
+    const first = await api("/api/predict", "POST", {state, special_rules: steps[0].special_rules});
+    if (currentEntry() !== cur || LAST_PLAN !== plan) return;
+    for (const [j, step] of steps.entries()) {
+      const res = await api("/api/step", "POST", {state, choice: step.choice, special_rules: step.special_rules,
+        next_special_rules: steps[j+1]?.special_rules ?? step.special_rules});
       if (currentEntry() !== cur || LAST_PLAN !== plan) return;
       state = res.state;
       const lbl = step.choice === null ? "跳过" : `槽${step.choice + 1}`;
-      newHist.push({ label: `R${newHist.length}:${lbl}`, state, prediction: res.prediction });
+      newHist.push({ label: `R${newHist.length}:${ruleLabel(step.special_rules)}·${lbl}`, state, prediction: res.prediction });
     }
+    plan.start.prediction = first;
   } catch (error) {
     if (LAST_PLAN === plan) $("planOrigin").textContent = "演练载入失败，请重试。" + error.message;
     return;
@@ -2360,6 +2415,7 @@ async function loadPlanIntoSim(solIdx) {
 async function runScan() {
   const cur = currentEntry();
   if (!cur) return;
+  const ruleMode = $("ruleMode").value;
   const btn = $("btnScan");
   btn.disabled = true; btn.textContent = "扫描中...";
   $("scanSummary").innerHTML = `<div class="notice info">扫描中...</div>`;
@@ -2368,11 +2424,12 @@ async function runScan() {
       state: cur.state,
       max_depth: parseInt($("scanDepth").value, 10) || 3,
       max_states_per_depth: 600,
+      rule_mode: ruleMode,
       lock_slot2: $("planLockSlot2").checked,
       lock_slot_indices: [...LOCKED_SLOTS].sort((a, b) => a - b),
       lock_grace: $("planLockGrace").checked,
     });
-    if (currentEntry() !== cur) return;
+    if (currentEntry() !== cur || $("ruleMode").value !== ruleMode) return;
     LAST_SCAN = scan;
     const sp = LAST_SCAN.protection;
     const pTxt = sp ? ` · ${sp.locked_slot_indices.length ? `锁槽${sp.locked_slot_indices.map(i => i + 1).join('/')}/` : ''}${sp.lock_grace ? '锁恩宠' : '不锁恩宠'}` : "";
@@ -2380,11 +2437,11 @@ async function runScan() {
     $("scanFilterRow").classList.remove("hidden");
     $("scanTableWrap").classList.remove("hidden");
     $("theoPoolWrap").classList.remove("hidden");
-    $("theoPoolSummary").textContent = `理论词条池 (${LAST_SCAN.theoretical_pool_count})`;
+    $("theoPoolSummary").textContent = `理论词条池 (${LAST_SCAN.theoretical_pool_count}) · 权重和占比按${ruleMode === "both" ? "开 / 关" : ruleMode === "on" ? "开启" : "关闭"}显示`;
     renderScanTable();
     renderTheoPool();
   } catch (e) {
-    if (currentEntry() === cur) $("scanSummary").innerHTML = `<div class="notice err">${esc(e.message)}</div>`;
+    if (currentEntry() === cur && $("ruleMode").value === ruleMode) $("scanSummary").innerHTML = `<div class="notice err">${esc(e.message)}</div>`;
   } finally {
     btn.disabled = false; btn.textContent = "扫描";
   }
@@ -2402,7 +2459,7 @@ function renderScanTable() {
       <td>R${x.earliest_round}</td>
       <td>${esc(x.source)}</td>
       <td class="mono">${x.best_roll}% / ${x.best_value}</td>
-      <td>${x.path.map((p) => `R${p.round}:${esc(p.label)}`).join(" → ")}</td>
+      <td>${x.path.map((p) => `R${p.round}:${ruleLabel(p.special_rules)}·${esc(p.label)}`).join(" → ")}</td>
     </tr>
   `).join("");
 }
@@ -2414,8 +2471,8 @@ function renderTheoPool() {
       <td>${x.special ? '[指引]' : x.star ? '★' : ''}</td>
       <td>${effectName(x)}</td>
       <td>${x.category}</td>
-      <td class="mono">${x.weight}</td>
-      <td class="mono">${x.base_prob_pct}%</td>
+      <td class="mono">${x.weight}${x.off_weight == null ? "" : " / " + x.off_weight}</td>
+      <td class="mono">${x.base_prob_pct}%${x.off_prob_pct == null ? "" : " / " + x.off_prob_pct + "%"}</td>
       <td>${x.conflicts_with_locked ? '<span class="badge badge-red">互斥</span>' : '<span class="badge badge-green">可用</span>'}</td>
     </tr>
   `).join("");

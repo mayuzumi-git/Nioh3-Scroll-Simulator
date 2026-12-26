@@ -289,6 +289,7 @@ def scan_reachable(
     max_states_per_depth: int = 600,
     locked_slot_indices: Sequence[int] = (),
     lock_grace: bool = True,
+    rule_mode: str = "both",
 ) -> Dict[str, object]:
     """BFS scan to find every effect reachable within max_depth clears and its shortest path."""
     t0 = time.perf_counter()
@@ -296,15 +297,15 @@ def scan_reachable(
     max_states_per_depth = max(50, min(int(max_states_per_depth), 2500))
     init_locked = _resolve_user_locked(engine, initial_state, locked_slot_indices)
 
-    # Store parent pointers: node_id -> (parent_id, round_num, choice, effect_id, cur_locked, state)
-    nodes: List[Tuple[int, int, Optional[int], Optional[int], FrozenSet[int], ScrollState]] = [
-        (-1, 0, None, None, init_locked, initial_state)
+    # Store parent pointers: node_id -> (parent_id, round_num, choice, special_rules, cur_locked, state)
+    nodes: List[Tuple[int, int, Optional[int], bool, FrozenSet[int], ScrollState]] = [
+        (-1, 0, None, True, init_locked, initial_state)
     ]
     # hits[effect_id] = dict with earliest_round, best_roll, best_value, hit_count, best_node_id, source
     hits: Dict[int, Dict[str, object]] = {}
 
     def record_hit(
-        eid: int, rnd: int, roll: int, val: int, node_id: int, slot_idx: int, source: str
+        eid: int, rnd: int, roll: int, val: int, node_id: int, slot_idx: int, source: str, enabled: bool
     ) -> None:
         entry = hits.get(eid)
         if entry is None:
@@ -317,6 +318,7 @@ def scan_reachable(
                 "best_node_id": node_id,
                 "slot": slot_idx,
                 "source": source,
+                "special_rules": enabled,
             }
         else:
             entry["hit_count"] = int(entry["hit_count"]) + 1
@@ -329,6 +331,7 @@ def scan_reachable(
                     entry["best_node_id"] = node_id
                     entry["slot"] = slot_idx
                     entry["source"] = source
+                    entry["special_rules"] = enabled
 
     frontier: List[int] = [0]
     seen_global: Set[Tuple[object, ...]] = {(initial_state.dedup_key(), init_locked)}
@@ -342,28 +345,24 @@ def scan_reachable(
             truncated = True
         for nid in frontier:
             _, _, _, _, cur_locked, st = nodes[nid]
-            if depth == max_depth and not engine.finishing_eligible(st) and not engine.painting_eligible(st):
-                choices = engine._alternatives(st, st.counter, False)
-                paint_ok = False
-                branches = ()
-            else:
-                choices, paint_ok, _, _, branches = engine.predict_round_fast(st)
-                if not branches:
-                    truncated = True
+            offers_only = depth == max_depth and not engine.finishing_eligible(st) and not engine.painting_eligible(st)
+            choices, paint_ok, _, _, branches, rules = engine.search_round(st, rule_mode, offers_only)
+            if not offers_only and not branches:
+                truncated = True
             states_explored += 1
 
             insert_at = _paint_insert_at(st.slots, paint_ok)
 
             # Record offered rerolls only on unlocked, unprotected slots
-            for slot_idx, cand in choices:
+            for j, (slot_idx, cand) in enumerate(choices, 1):
                 if slot_idx in cur_locked:
                     continue
                 if lock_grace and _is_grace_slot(engine, st.slots[slot_idx]):
                     continue
-                record_hit(cand.effect_id, depth, cand.roll, cand.value, nid, slot_idx, "洗出")
+                record_hit(cand.effect_id, depth, cand.roll, cand.value, nid, slot_idx, "洗出", rules[j])
 
             # Expand branches respecting locks and shifting indices across 添画
-            for choice_idx, next_st, added in branches:
+            for enabled, (choice_idx, next_st, added) in zip(rules, branches):
                 if choice_idx is not None:
                     if choice_idx in cur_locked:
                         continue
@@ -373,8 +372,8 @@ def scan_reachable(
 
                 if added is not None:
                     new_nid = len(nodes)
-                    nodes.append((nid, depth, choice_idx, added.effect_id, next_locked, next_st))
-                    record_hit(added.effect_id, depth, added.roll, added.value, new_nid, -1, "添画")
+                    nodes.append((nid, depth, choice_idx, enabled, next_locked, next_st))
+                    record_hit(added.effect_id, depth, added.roll, added.value, new_nid, -1, "添画", enabled)
                     if depth < max_depth:
                         dk = (next_st.dedup_key(), next_locked)
                         if dk not in seen_global:
@@ -385,30 +384,31 @@ def scan_reachable(
                     if dk not in seen_global:
                         seen_global.add(dk)
                         new_nid = len(nodes)
-                        nodes.append((nid, depth, choice_idx, None, next_locked, next_st))
+                        nodes.append((nid, depth, choice_idx, enabled, next_locked, next_st))
                         next_frontier.append(new_nid)
         frontier = next_frontier
         if not frontier:
             break
 
     # Reconstruct concise path strings for each hit
-    def build_path(nid: int, final_choice: Optional[int], final_source: str, final_rnd: int) -> List[Dict[str, object]]:
-        chain: List[Tuple[int, Optional[int]]] = []
+    def build_path(nid: int, final_choice: Optional[int], final_source: str, final_rnd: int, enabled: bool) -> List[Dict[str, object]]:
+        chain: List[Tuple[int, Optional[int], bool]] = []
         cur = nid
         while cur > 0:
-            parent, rnd, ch, _, _, _ = nodes[cur]
-            chain.append((rnd, ch))
+            parent, rnd, ch, rule, _, _ = nodes[cur]
+            chain.append((rnd, ch, rule))
             cur = parent
         chain.reverse()
         if final_source != "添画":
-            chain.append((final_rnd, final_choice))
+            chain.append((final_rnd, final_choice, enabled))
         return [
             {
                 "round": r,
                 "choice": c,
+                "special_rules": rule,
                 "label": "不替换" if c is None else f"换槽位{c + 1}",
             }
-            for r, c in chain
+            for r, c, rule in chain
         ]
 
     reachable_list: List[Dict[str, object]] = []
@@ -432,7 +432,7 @@ def scan_reachable(
                 "best_value": int(info["best_value"]),
                 "hit_count": int(info["hit_count"]),
                 "source": source,
-                "path": build_path(nid, slot_idx if source == "洗出" else None, source, rnd),
+                "path": build_path(nid, slot_idx if source == "洗出" else None, source, rnd, bool(info["special_rules"])),
             }
         )
 
@@ -445,7 +445,12 @@ def scan_reachable(
         )
     )
 
-    theoretical = engine.get_theoretical_reroll_pool(initial_state, init_locked)
+    theoretical = engine.get_theoretical_reroll_pool(initial_state, init_locked, rule_mode != "off")
+    if rule_mode == "both":
+        off = {x["effect_id"]: x for x in engine.get_theoretical_reroll_pool(initial_state, init_locked, False)}
+        for row in theoretical:
+            other = off[row["effect_id"]]
+            row.update(off_weight=other["weight"], off_prob_pct=other["base_prob_pct"])
     elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
 
     return {
@@ -531,6 +536,7 @@ def plan_reroll_sequence(
     locked_slot_indices: Sequence[int] = (),
     lock_grace: bool = True,
     maximize_values: bool = False,
+    rule_mode: str = "both",
 ) -> Dict[str, object]:
     """Prioritize high variants, optionally optimizing actual values before path length."""
     t0 = time.perf_counter()
@@ -594,13 +600,13 @@ def plan_reroll_sequence(
             if t in maxima and (slot.is_locked or i in init_locked):
                 ceiling -= unit - slot.value * unit // maxima[t]
 
-    # Node storage: (parent_id, state, choice, choices_snap, paint_ok, paint_draw, paint_thresh, paint_added, round_num, cur_locked)
+    # Node storage: (parent_id, state, choice, special_rules, paint_ok, paint_draw, paint_thresh, paint_added, round_num, cur_locked)
     nodes: List[
         Tuple[
             int,
             ScrollState,
             Optional[int],
-            List[Tuple[int, SlotState]],
+            bool,
             bool,
             int,
             int,
@@ -608,7 +614,7 @@ def plan_reroll_sequence(
             int,
             FrozenSet[int],
         ]
-    ] = [(-1, initial_state, None, [], False, 0, 0, None, 0, init_locked)]
+    ] = [(-1, initial_state, None, True, False, 0, 0, None, 0, init_locked)]
 
     beam: List[Tuple[int, int]] = [(0, 0)]  # (score, node_id)
     seen: Set[Tuple[object, ...]] = {(initial_state.dedup_key(), init_locked)}
@@ -631,7 +637,7 @@ def plan_reroll_sequence(
         for _, nid in beam:
             st = nodes[nid][1]
             cur_locked = nodes[nid][9]
-            choices, paint_ok, paint_draw, paint_thresh, branches = engine.predict_round_fast(st)
+            _, paint_ok, paint_draw, paint_thresh, branches, rules = engine.search_round(st, rule_mode)
             if not branches:
                 validation["warnings"].append("缺少 R5 恩宠数据，无法推算点睛后的状态。")
                 break
@@ -640,7 +646,7 @@ def plan_reroll_sequence(
             matched = _match_targets_on_state(st.slots, targets, lower)[0] if (lock_matched_slots and not optimize) else None
             insert_at = _paint_insert_at(st.slots, paint_ok)
 
-            for choice_idx, next_st, added in branches:
+            for enabled, (choice_idx, next_st, added) in zip(rules, branches):
                 if choice_idx is not None:
                     if choice_idx in cur_locked:
                         continue
@@ -669,7 +675,7 @@ def plan_reroll_sequence(
                 seen.add(dk)
                 new_nid = len(nodes)
                 nodes.append(
-                    (nid, next_st, choice_idx, choices, paint_ok, paint_draw, paint_thresh, added, rnd, next_locked)
+                    (nid, next_st, choice_idx, enabled, paint_ok, paint_draw, paint_thresh, added, rnd, next_locked)
                 )
                 if (mc, rsum) > best_partial[:2]:
                     best_partial = (mc, rsum, new_nid)
@@ -712,11 +718,13 @@ def plan_reroll_sequence(
         chain.reverse()
         steps: List[Dict[str, object]] = []
         for idx in chain:
-            parent_id, st_after, choice, choices_snap, pok, pdraw, pthresh, padded, rnum, _ = nodes[idx]
+            parent_id, st_after, choice, enabled, pok, pdraw, pthresh, padded, rnum, _ = nodes[idx]
             st_before = nodes[parent_id][1]
+            choices_snap = engine._alternatives(st_before, st_before.counter, False, enabled)
             step_dict = _describe_step(
                 engine, rnum, st_before, choice, choices_snap, pok, pdraw, pthresh, padded, st_after
             )
+            step_dict["special_rules"] = enabled
             if padded is not None:
                 grace_before = next((j for j, s in enumerate(st_before.slots) if _is_grace_slot(engine, s)), None)
                 grace_after = next((j for j, s in enumerate(st_after.slots) if _is_grace_slot(engine, s)), None)

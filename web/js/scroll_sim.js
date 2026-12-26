@@ -398,13 +398,13 @@
     candidates(s, reveal, g = s.rarity, stage_req = null) {
       return this._get_fast_candidates(s.item_id, g, this.weight_slot(s.item_id, s.mode, reveal), stage_req);
     }
-    get_theoretical_reroll_pool(s, protectedSlots = new Set()) {
-      const pool = this.candidates(s, true),
+    get_theoretical_reroll_pool(s, protectedSlots = new Set(), specialRules = true) {
+      const pool = this.candidates(s, specialRules),
         locked = s.slots.filter(x => x.is_locked),
         total = pool.reduce((a, c) => a + c.weight, 0) || 1;
       const i = s.slots.findIndex((x, i) => !protectedSlots.has(i) && !x.is_locked && x.is_special_slot);
-      const ids = new Set(i < 0 ? [] : this._replacement_pool(s, i, [], true, s.rarity)[1].map(([id]) => id));
-      const guides = ids.size ? this.candidates(s, true, s.rarity, [false, true]).filter(c => ids.has(c.id)) : [];
+      const ids = new Set(i < 0 ? [] : this._replacement_pool(s, i, [], specialRules, s.rarity)[1].map(([id]) => id));
+      const guides = ids.size ? this.candidates(s, specialRules, s.rarity, [false, true]).filter(c => ids.has(c.id)) : [];
       const guideWeight = guides.reduce((a, c) => a + c.weight, 0) || 1;
       return pool.concat(guides).map(c => ({
         effect_id: c.id,
@@ -685,9 +685,27 @@
         grace_name: eff.name
       }];
     }
-    predict_round_fast(s, preserved = false) {
-      const choices = this._alternatives(s, s.counter, false),
-        hasFT = this.finishing_eligible(s),
+    search_round(s, ruleMode, offersOnly = false) {
+      if (!["both", "on", "off"].includes(ruleMode)) throw Error("无效的特殊规则模式");
+      const enabled = ruleMode !== "off";
+      const choices = this._alternatives(s, s.counter, false, enabled);
+      // Resolve prior groups separately. Skip and identical replacements share a successor.
+      const rules = Array(choices.length + 1).fill(enabled);
+      if (ruleMode === "both") {
+        const other = this._alternatives(s, s.counter, false, false);
+        for (let j = 0; j < other.length; j++) {
+          const x = choices[j][1], y = other[j][1];
+          if (x.effect_id === y.effect_id && x.roll === y.roll) continue;
+          choices.push(other[j]);
+          rules.push(false);
+        }
+      }
+      if (offersOnly) return [choices, false, 0, 0, [], rules];
+      return [...this.predict_round_fast(s, false, enabled, choices), rules];
+    }
+    predict_round_fast(s, preserved = false, specialRules = true,
+                       choices = this._alternatives(s, s.counter, false, specialRules)) {
+      const hasFT = this.finishing_eligible(s),
         eligible = !hasFT && this.painting_eligible(s);
       const {
         draw,
@@ -721,9 +739,9 @@
       });
       return [choices, success, draw, threshold, branches];
     }
-    predict_round(s, pres = 0) {
+    predict_round(s, pres = 0, specialRules = true) {
       const attempt_preserved = preserve_attempt(s.seed, s.counter, pres);
-      const [choices, success,,, paths] = this.predict_round_fast(s, attempt_preserved),
+      const [choices, success,,, paths] = this.predict_round_fast(s, attempt_preserved, specialRules),
         next = paths[0]?.[1] ?? s.with({
           counter: s.counter + 1 & 65535,
           attempts: attempt_preserved ? s.attempts : Math.max(0, s.attempts - 1)
@@ -744,6 +762,7 @@
       if (!paths.length) finishing_touches.error = "缺少 R5 恩宠数据，无法推算点睛后的状态。";
       return {
         counter: s.counter,
+        special_rules: specialRules,
         next_counter: next.counter,
         attempts: s.attempts,
         attempt_preserved,

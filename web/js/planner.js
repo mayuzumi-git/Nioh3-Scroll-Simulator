@@ -113,7 +113,7 @@
       warnings
     };
   }
-  function scanReachable(e, s, max_depth = 4, limit = 600, indices = [], protect = true) {
+  function scanReachable(e, s, max_depth = 4, limit = 600, indices = [], protect = true, ruleMode = "both") {
     const start = performance.now(),
       locked = locks(e, s, indices),
       hits = new Map(),
@@ -127,14 +127,15 @@
       }],
       states_explored = 0,
       truncated = false;
-    function makePath(basePath, round, choice) {
+    function makePath(basePath, round, choice, special_rules) {
       return basePath.concat({
         round,
         choice,
+        special_rules,
         label: choice === null ? "不替换" : "换槽位" + (choice + 1)
       });
     }
-    function hit(x, rnd, basePath, choice, source) {
+    function hit(x, rnd, basePath, choice, source, enabled) {
       const id = x.effect_id,
         old = hits.get(id);
       if (!old) hits.set(id, {
@@ -144,14 +145,14 @@
         best_value: x.value,
         hit_count: 1,
         source,
-        path: makePath(basePath, rnd, choice)
+        path: makePath(basePath, rnd, choice, enabled)
       });else {
         old.hit_count++;
         if (x.roll > old.best_roll || x.roll === old.best_roll && rnd < old.earliest_round) {
           old.best_roll = x.roll;
           old.best_value = x.value;
           if (rnd <= old.earliest_round) {
-            old.path = makePath(basePath, rnd, choice);
+            old.path = makePath(basePath, rnd, choice, enabled);
             old.source = source;
           }
         }
@@ -161,19 +162,15 @@
       const next = [];
       if (frontier.length > limit) truncated = true;
       for (const node of frontier.slice(0, limit)) {
-        if (round === max_depth && !e.finishing_eligible(node.state) && !e.painting_eligible(node.state)) {
-          states_explored++;
-          for (const [i, x] of e._alternatives(node.state, node.state.counter, false))
-            if (!blocked(e, node, i, protect)) hit(x, round, node.path, i, "洗出");
-          continue;
-        }
-        const [choices,,,, branches] = e.predict_round_fast(node.state);
-        if (!branches.length) truncated = true;
+        const offersOnly = round === max_depth && !e.finishing_eligible(node.state) && !e.painting_eligible(node.state);
+        const [choices,,,, branches, rules] = e.search_round(node.state, ruleMode, offersOnly);
+        if (!offersOnly && !branches.length) truncated = true;
         states_explored++;
-        for (const [i, x] of choices) if (!blocked(e, node, i, protect)) hit(x, round, node.path, i, "洗出");
-        for (const [i, state, added] of branches) {
+        for (const [j, [i, x]] of choices.entries())
+          if (!blocked(e, node, i, protect)) hit(x, round, node.path, i, "洗出", rules[j + 1]);
+        for (const [j, [i, state, added]] of branches.entries()) {
           if (blocked(e, node, i, protect)) continue;
-          if (added) hit(added, round, node.path, i, "添画");
+          if (added) hit(added, round, node.path, i, "添画", rules[j]);
           if (round === max_depth) continue;
           const locked = shift(node.locked, state, added),
             k = key(state, locked);
@@ -182,7 +179,7 @@
             next.push({
               state,
               locked,
-              path: makePath(node.path, round, i)
+              path: makePath(node.path, round, i, rules[j])
             });
           }
         }
@@ -207,7 +204,15 @@
         category
       };
     }).sort((a, b) => b.star - a.star || a.earliest_round - b.earliest_round || b.best_roll - a.best_roll || cmp(a.name, b.name));
-    const theoretical_pool = e.get_theoretical_reroll_pool(s, locked);
+    const theoretical_pool = e.get_theoretical_reroll_pool(s, locked, ruleMode !== "off");
+    if (ruleMode === "both") {
+      const off = new Map(e.get_theoretical_reroll_pool(s, locked, false).map(x => [x.effect_id, x]));
+      for (const row of theoretical_pool) {
+        const other = off.get(row.effect_id);
+        row.off_weight = other.weight;
+        row.off_prob_pct = other.base_prob_pct;
+      }
+    }
     return {
       max_depth,
       states_explored,
@@ -295,7 +300,7 @@
       count: found.size
     };
   }
-  function planRerollSequence(e, s, targets, max_rounds = 12, beam_width = 350, maxSolutions = 3, lockMatched = true, indices = [], protect = true, maximize_values = false) {
+  function planRerollSequence(e, s, targets, max_rounds = 12, beam_width = 350, maxSolutions = 3, lockMatched = true, indices = [], protect = true, maximize_values = false, ruleMode = "both") {
     const start = performance.now(),
       locked = locks(e, s, indices);
     const protection = {
@@ -358,14 +363,14 @@
         detours = [];
       for (const parent of beam) {
         const st = parent.state,
-          [choices, success, draw, threshold, branches] = e.predict_round_fast(st);
+          [, success, draw, threshold, branches, rules] = e.search_round(st, ruleMode);
         if (!branches.length) {
           validation.warnings.push("缺少 R5 恩宠数据，无法推算点睛后的状态。");
           break;
         }
         states_explored++;
         const matched = lockMatched && !optimize ? matchTargets(st.slots, targets, lower).found : null;
-        for (const [choice, state, added] of branches) {
+        for (const [j, [choice, state, added]] of branches.entries()) {
           if (blocked(e, parent, choice, protect)) continue;
           if (matched?.has(choice)) {
             const old = st.slots[choice],
@@ -388,7 +393,7 @@
             locked,
             round,
             choice,
-            choices,
+            special_rules: rules[j],
             success,
             draw,
             threshold,
@@ -434,18 +439,19 @@
         const {
             round,
             choice,
-            choices,
+            special_rules,
             added,
             state,
             parent
           } = n,
           before = parent.state;
-        const offered = choices.map(([i, x]) => x.to_dict(i, e));
+        const offered = e._alternatives(before, before.counter, false, special_rules).map(([i, x]) => x.to_dict(i, e));
         const step = {
           round,
           counter_before: before.counter,
           counter_after: state.counter,
           choice,
+          special_rules,
           action_label: actionLabel(choice),
           chosen_effect: offered.find(x => x.slot === choice) ?? null,
           offered,

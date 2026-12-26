@@ -186,7 +186,7 @@ def test_scanner_and_planner(engine: ScrollEngine):
     # Replay every step through predict_round and verify exact match!
     replay_st = st
     for step in sol["steps"]:
-        pred = engine.predict_round(replay_st)
+        pred = engine.predict_round(replay_st, special_rules=step["special_rules"])
         br = next(b for b in pred["branches"] if b["choice"] == step["choice"])
         assert br["next_state"] == step["state_after"], f"Replay mismatch at round {step['round']}"
         from scroll_sim import ScrollState
@@ -221,7 +221,7 @@ def test_value_tiers(engine, catalog):
     cases = ((1, [["坚忍度"]]), (4, [[]])) if updated else (
         (1, [["体力", "坚忍度"]]), (4, [["坚忍度"], ["体力"], ["坚忍度"]]), (5, [[]]))
     for limit, expected in cases:
-        result = plan_reroll_sequence(engine, base, targets, max_rounds=limit, locked_slot_indices=[1])
+        result = plan_reroll_sequence(engine, base, targets, max_rounds=limit, locked_slot_indices=[1], rule_mode="on")
         assert result["found"]
         assert [sol["downgraded"] for sol in result["solutions"]] == expected
         for sol in result["solutions"]:
@@ -229,7 +229,7 @@ def test_value_tiers(engine, catalog):
             replay = base
             for step in sol["steps"]:
                 assert step["choice"] != 1
-                branch = next(b for b in engine.predict_round(replay)["branches"] if b["choice"] == step["choice"])
+                branch = next(b for b in engine.predict_round(replay, special_rules=step["special_rules"])["branches"] if b["choice"] == step["choice"])
                 replay = ScrollState.from_dict(branch["next_state"])
             assert replay.to_dict(engine) == sol["final_state"]
             assert (sol["target_slots"][0]["effect_id"] == (0xE618 if updated else 0xA73D)) == ("体力" not in sol["downgraded"])
@@ -251,7 +251,7 @@ def test_maximize_and_painting(engine, catalog):
 
     def plan(state, wanted, maximize, locked=(1,)):
         result = plan_reroll_sequence(engine, state, wanted, max_rounds=6, beam_width=100,
-                                      maximize_values=maximize, locked_slot_indices=locked)
+                                      maximize_values=maximize, locked_slot_indices=locked, rule_mode="on")
         assert result["found"]
         return result["solutions"][0]
 
@@ -266,7 +266,7 @@ def test_maximize_and_painting(engine, catalog):
     replay = base
     for step in best["steps"]:
         assert step["choice"] != 1
-        branch = next(b for b in engine.predict_round(replay)["branches"] if b["choice"] == step["choice"])
+        branch = next(b for b in engine.predict_round(replay, special_rules=step["special_rules"])["branches"] if b["choice"] == step["choice"])
         assert branch["next_state"] == step["state_after"]
         replay = ScrollState.from_dict(branch["next_state"])
     assert [s["round"] for s in best["steps"] if s["painting_success"]] == [4]

@@ -186,6 +186,23 @@ function flexRows(s) {
   return out;
 }
 
+// The prior replacement required rules off. The observed round uses rules on.
+{
+  const s = base(5,5);
+  const after = e.predict_round_fast(s,false,false)[4].find(([i])=>i===3)[1];
+  const r = run(s,after,[],{origin:"seed",max_counter:1});
+  assert.deepEqual(r.matches.map(m=>[m.counter,m.history,m.history_rules]),[[1,[3],[false]]]);
+
+  // A skip may be followed by a different rule without changing the skip itself.
+  const next = skip(s);
+  const check = {names:e.predict_round(next,0,false).rerolls.map(x=>x.name),special_rules:false};
+  for (const max_counter of [1,10]) {
+    const options = {origin:"seed",max_counter};
+    assert.ok(run(s,s,[check],options).matches.some(m=>m.counter===1));
+    assert.ok(!run(s,s,[{...check,special_rules:true}],options).matches.some(m=>m.counter===1));
+  }
+}
+
 // SAVEDATA02 #1 and #8 after transfer and reveal. Only c=0 is from PC.
 for (const [seed,g,level,fixed,slots,expected] of [
   [319284114,4,188,"+11",[
@@ -213,6 +230,18 @@ for (const [seed,g,level,fixed,slots,expected] of [
     return rows;
   }
   const args = {origin:"transfer",same_mode:"all",fixed_value:fixed,rows:input(first),max_counter:0};
+  if (seed === 355791663) {
+    // PC #8, transferred and revealed, special rules disabled.
+    const disabled = e.predict_round(first, 0, false).rerolls;
+    assert.deepEqual(disabled.map(x=>[x.name,x.value]), [
+      ["通往饿鬼道的指引",0], ["一难的解除时间延长",135], ["对妖战术",9], ["属性攻击伤害降低",11]
+    ]);
+    const offRows = input(first);
+    for (const x of disabled) offRows[x.slot].cand_name = x.name;
+    const result = run(loaded,first,[],{...args,rows:offRows,special_rules:false});
+    assert.ok(result.matches.some(m=>m.counter===0));
+    assert.equal(run(loaded,first,[],{...args,rows:offRows}).matches.length,0);
+  }
   const repaired = run(loaded,first,[],{...args,fixed_override:{name:p.fixed,value:fixed}});
   assert.ok(repaired.matches.some(m=>m.state.slots[0].roll===first.slots[0].roll));
   const auto = run(loaded,first,[],{rows:flexRows(first),origin:"auto",fixed:p.fixed,max_counter:0});

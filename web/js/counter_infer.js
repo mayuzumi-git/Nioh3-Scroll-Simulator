@@ -222,12 +222,12 @@
     };
   }
   // Invert the exact f32 ticket intervals only while the previous groups are known.
-  function offerFilters(e, state, observed) {
+  function offerFilters(e, state, observed, specialRules) {
     const prior = [],
       filters = [];
     for (const [i, [ids]] of observed) {
       if (!ids) break;
-      const [category, pool] = e._replacement_pool(state, i, prior, true, state.rarity);
+      const [category, pool] = e._replacement_pool(state, i, prior, specialRules, state.rarity);
       const total = pool.reduce((n, x) => n + x[1], 1),
         allowed = new Uint8Array(65536),
         groups = new Set();
@@ -270,7 +270,7 @@
       yield* product(arrays, i + 1, path);
     }
   }
-  function inferCounter(e, base, rows, maxCounter = 100, followup = null, ps = null) {
+  function inferCounter(e, base, rows, maxCounter = 100, followup = null, ps = null, specialRules = ps?.special_rules ?? true) {
     const start = performance.now(),
       limit = number(maxCounter, "最大洗练次数", 0, 65535);
     if (limit === null) throw Error("请填写最大洗练次数。");
@@ -329,7 +329,7 @@
         slots: variant.map(v => v[0]),
         flags: (base.flags | (added ? 0x20000000 : 0)) >>> 0
       });
-      const filters = offerFilters(e, template, observed);
+      const filters = offerFilters(e, template, observed, specialRules);
       if (!filters.length) continue;
       // The LCG is affine in S. Precompute its coefficient and offset once per offer/counter.
       for (const filter of filters) {
@@ -394,7 +394,7 @@
           }
           if (--checksLeft < 0) { truncated = true; return; }
           let state = template.with({counter, slots: slots.slice()});
-          if (e._alternatives(state, counter, false).some(([i, x]) => {
+          if (e._alternatives(state, counter, false, specialRules).some(([i, x]) => {
             const [ids, v] = observed.get(i);
             return ids && !ids.has(x.effect_id) || v !== null && x.value !== v;
           })) continue;
@@ -415,7 +415,7 @@
                 flags: (state.flags | 0x20000000) >>> 0
               });
             }
-            if (e._alternatives(state, state.counter, false).some(([i, x]) => nextNames.has(i) && e.effects[x.effect_id].name !== nextNames.get(i))) continue;
+            if (e._alternatives(state, state.counter, false, followup.special_rules ?? specialRules).some(([i, x]) => nextNames.has(i) && e.effects[x.effect_id].name !== nextNames.get(i))) continue;
           }
           if (ps) {
             state = Nioh3.replayPS(e, state, ps.rounds || []);

@@ -39,7 +39,7 @@ from scroll_sim import (
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 SERVER_VERSION = "2026-12-25-v8-pc30101"
-SERVER_CAPABILITIES = ["save_reader", "slot_lock", "dynamic_grace_lock", "scan_slot_lock", "infer_counter", "infer_followup", "value_tiers", "maximize_values"]
+SERVER_CAPABILITIES = ["save_reader", "slot_lock", "dynamic_grace_lock", "scan_slot_lock", "infer_counter", "infer_followup", "value_tiers", "maximize_values", "special_rules"]
 
 
 class ExclusiveThreadingHTTPServer(ThreadingHTTPServer):
@@ -190,6 +190,14 @@ def create_app_handler(engine: ScrollEngine, catalog: List[Dict[str, object]]):
                     self._send_json(200, res)
                     return
 
+                special_rules = body.get("special_rules", True)
+                if not isinstance(special_rules, bool):
+                    raise ValueError("特殊规则必须为布尔值")
+                if path == "/api/predict":
+                    state = ScrollState.from_dict(body["state"])
+                    self._send_json(200, engine.predict_round(state, special_rules=special_rules))
+                    return
+
                 if path == "/api/init":
                     record_hex = str(body.get("record_hex", "")).strip()
                     if record_hex:
@@ -216,7 +224,7 @@ def create_app_handler(engine: ScrollEngine, catalog: List[Dict[str, object]]):
                             state = engine.finalize_first_clear(state)
 
                     pres = int(body.get("preservation_threshold", 0))
-                    pred = engine.predict_round(state, preservation_threshold=pres)
+                    pred = engine.predict_round(state, preservation_threshold=pres, special_rules=special_rules)
                     self._send_json(
                         200,
                         {
@@ -231,13 +239,16 @@ def create_app_handler(engine: ScrollEngine, catalog: List[Dict[str, object]]):
                     choice_raw = body.get("choice")
                     choice: Optional[int] = None if choice_raw is None else int(choice_raw)
                     pres = int(body.get("preservation_threshold", 0))
-                    pred = engine.predict_round(state, preservation_threshold=pres)
+                    pred = engine.predict_round(state, preservation_threshold=pres, special_rules=special_rules)
                     branch = next((b for b in pred["branches"] if b["choice"] == choice), None)
                     if branch is None:
                         self._send_json(400, {"error": f"无效的选择槽位: {choice}"})
                         return
                     next_state = ScrollState.from_dict(branch["next_state"])
-                    next_pred = engine.predict_round(next_state, preservation_threshold=pres)
+                    next_rules = body.get("next_special_rules", special_rules)
+                    if not isinstance(next_rules, bool):
+                        raise ValueError("特殊规则必须为布尔值")
+                    next_pred = engine.predict_round(next_state, preservation_threshold=pres, special_rules=next_rules)
                     self._send_json(
                         200,
                         {
@@ -252,7 +263,7 @@ def create_app_handler(engine: ScrollEngine, catalog: List[Dict[str, object]]):
                     try:
                         result = infer_counter(
                             engine, ScrollState.from_dict(body["base_state"]), body["rows"],
-                            body.get("max_counter", 100), body.get("followup"),
+                            body.get("max_counter", 100), body.get("followup"), special_rules,
                         )
                     except (KeyError, TypeError, ValueError) as exc:
                         self._send_json(400, {"error": str(exc)})
@@ -277,14 +288,14 @@ def create_app_handler(engine: ScrollEngine, catalog: List[Dict[str, object]]):
                             fixed_slots.append(s)
                     new_state = replace(state, slots=tuple(fixed_slots))
                     pres = int(body.get("preservation_threshold", 0))
-                    pred = engine.predict_round(new_state, preservation_threshold=pres)
+                    pred = engine.predict_round(new_state, preservation_threshold=pres, special_rules=special_rules)
                     self._send_json(200, {"state": new_state.to_dict(engine), "prediction": pred})
                     return
 
                 if path == "/api/finishing_touches":
                     state = ScrollState.from_dict(body["state"])
                     new_state, info = engine.apply_finishing_touches(state)
-                    pred = engine.predict_round(new_state)
+                    pred = engine.predict_round(new_state, special_rules=special_rules)
                     self._send_json(200, {"result": info, "state": new_state.to_dict(engine), "prediction": pred})
                     return
 
@@ -297,6 +308,7 @@ def create_app_handler(engine: ScrollEngine, catalog: List[Dict[str, object]]):
                         max_states_per_depth=int(body.get("max_states_per_depth", 600)),
                         locked_slot_indices=_locked_indices(body),
                         lock_grace=bool(body.get("lock_grace", True)),
+                        rule_mode=body.get("rule_mode", "both"),
                     )
                     self._send_json(200, result)
                     return
@@ -318,6 +330,7 @@ def create_app_handler(engine: ScrollEngine, catalog: List[Dict[str, object]]):
                         maximize_values=bool(body.get("maximize_values", False)),
                         locked_slot_indices=_locked_indices(body),
                         lock_grace=bool(body.get("lock_grace", True)),
+                        rule_mode=body.get("rule_mode", "both"),
                     )
                     self._send_json(200, result)
                     return
