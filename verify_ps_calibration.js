@@ -487,23 +487,42 @@ for (const [seed,g,level,fixed,slots,expected] of [
   }), /槽位 5 当前词条不能为空/);
 }
 
-// PC counter-zero observations. All slots, including the guide, must be recoverable.
-for (const [seed,g,level,extra,ids,rolls] of [
-  [318355534,3,188,false,[0xd495,0xc21e,0x2cb2,0xcc9f],[70,74,81,83]],
-  [1022506807,4,190,true,[0x28c4,0x8bda,0x9a3d,0xae5a,0xe8eb],[82,92,82,90,0]]
+// A manual correction must not invent an origin by forcing or suppressing a star.
+for (const [seed,g,level,extra,name,value] of [
+  [318355534,3,188,false,"属性攻击伤害",58],
+  [1022506807,4,190,true,"绝妙追杀",5],
+  [805306377,4,190,true,"刚之深奥","绿"],
+  [826881080,5,190,true,"武技精力消耗降低",73]
 ]) {
   const normal = e.finalize_first_clear(e.stage_generate(0xd523,seed,g,level,2,extra,"no"));
-  const actual = normal.with({slots:ids.map((id,i) =>
-    e._make_slot(id,rolls[i],g,level,i,i===4 ? 2 : 0,+(i===1)))});
-  const fixed = actual.to_dict(e).slots[0];
-  assert.notEqual(normal.slots[0].effect_id, fixed.effect_id);
-  const correction = {name:fixed.name,value:fixed.value};
+  assert.deepEqual(Nioh3.fixedTrials(e,normal,{name,value}),[]);
+}
+
+// A native star on the shifted R4 drop must not bypass the first-clear reveal.
+{
+  const args = [0xd523,805306374,4,190,2,true,"no"];
+  const normal = e.finalize_first_clear(e.stage_generate(...args));
+  const drop = e.stage_generate(...args,{preferredGraceMiss:true});
+  assert.ok(drop.slots[0].is_star);
+  assert.equal(drop.slots[2].effect_id,0x92e0);
+  const correction = {name:"精髓并存（忍者）",value:"绿"};
   const trials = Nioh3.fixedTrials(e,normal,correction);
-  assert.deepEqual(trials.map(t=>t.draws),[7]);
-  assert.deepEqual(trials[0].base.slots,actual.slots);
-  const result = run(normal,actual,[],{rows:flexRows(actual),max_counter:0,
+  assert.deepEqual(trials.map(t=>t.id),["seed"]);
+  const revealed = trials[0].base;
+  assert.deepEqual(revealed.slots.map(pair),[[0xcc9f,85],[0x8bda,91],[0x821b,91],[0xa73d,94],[0x5012,0]]);
+  assert.deepEqual(revealed.slots[1],drop.slots[1]);
+  const result = run(normal,revealed,[],{rows:flexRows(revealed),max_counter:0,
     origin:"seed",fixed_override:correction});
-  assert.deepEqual(result.matches[0].state.slots,actual.to_dict(e).slots);
+  assert.deepEqual(result.matches.map(m=>[m.method,m.counter]),[["forward",0]]);
+}
+
+// Non-Calamity slot 2 remains eligible for an ordinary first-clear star.
+{
+  const drop = e.stage_generate(0xdd82,208320368,4,185,2,false,"no");
+  assert.equal(drop.slots[1].effect_id,0x1a67);
+  const second = e.finalize_first_clear(drop).slots[1];
+  assert.equal(second.effect_id,0x821b);
+  assert.ok(second.is_star && !second.is_special_slot);
 }
 
 // PC co-op inv#14. Only the drop is observed. Calibration offers are synthetic.
@@ -580,8 +599,6 @@ for (const [seed,g,level,extra,ids,rolls] of [
   assert.deepEqual(result.matches.map(m=>[m.origin,m.method,m.counter]),[["transfer","forward",0]]);
   const finished = Nioh3.parseValue(correction.value,Nioh3.fixedOptions(e,finish,correction.name));
   assert.deepEqual([...new Set(finished.flatMap(o=>o.candidates.map(c=>c.roll)))],[96]);
-  const noStar = e.stage_generate(0xd523,826881080,5,190,2,true,"no",{forcePromotion:false});
-  assert.ok(Nioh3.fixedTrials(e,s,{name:noStar.to_dict(e).slots[0].name}).some(t=>t.draws===0));
   for (const roll of [95,96]) {
     const pairs = [[0x774f,roll],[0xcf2b,94],[0xe618,95],[0xdff0,95],[0xf9be,96],[0xc731,91]];
     const slots = pairs.map(([id,r],i)=>e._make_slot(id,r,5,190,i,0,+(i===1)));

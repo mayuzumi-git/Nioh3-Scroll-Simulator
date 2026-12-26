@@ -446,7 +446,7 @@
       const [key, cat, val] = this.normalize_slot(id, roll, value_level(g, level));
       return new SlotState(key, id, val, roll, cat | (index === 0 ? 64 : 0), extra | this.rows[id].starBit, slot_flag);
     }
-    stage_generate(item_id, raw, g, level, revision = 2, calamity_extra = false, masterpiece = "auto", {preferredGraceMiss = false, forcePromotion = null} = {}) {
+    stage_generate(item_id, raw, g, level, revision = 2, calamity_extra = false, masterpiece = "auto", {preferredGraceMiss = false} = {}) {
       revision = revision || 2;
       const ng = this.item(item_id).playthrough,
         seed = assembly_seed(item_id, raw, calamity_extra),
@@ -465,7 +465,6 @@
         stars = new Set();
       let promo = 0;
       for (let i = 0; i < trials; i++) if (rng.index(10000) < int(f(chance * 100))) promo++;
-      if (forcePromotion != null) promo = Number(forcePromotion);
       if (promo && ng >= 3) {
         const order = [0, 1, 2, 3, 4, 5, 6];
         for (let i = 0; i < 7; i++) {

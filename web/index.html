@@ -1355,7 +1355,7 @@ function showOrigins() {
   const baseChoices = paths.filter(p =>
     ($("inferOrigin").value === "auto" || p.id === $("inferOrigin").value) &&
     (correction || !$("inferFixed").value || p.fixed === $("inferFixed").value)).map(p => {
-      const trial = trials.find(t => t.start && t.id === p.id);
+      const trial = trials.find(t => t.id === p.id);
       return trial ? {...p, ...trial, note:p.note} : p;
     });
   const rowGrace = enteredGraceFromRows();
@@ -1417,11 +1417,10 @@ function showOrigins() {
       $("fixedQuick").replaceChildren(...buttons.values());
       const count = rolls.size <= 3 ? "分位 " + [...rolls].sort((a,b) => a-b).join(" / ") : rolls.size + " 种分位";
       $("fixedHint").textContent = rolls.size ? count : "固定不可洗";
-      const matches = trials.filter(t => choices.some(p => p.id === t.id) && (!rowGrace || !t.start || t.grace === rowGrace));
-      const upgraded = matches.filter(t => t.start && t.id !== "seed");
-      const chosen = upgraded.length ? upgraded : matches;
+      const matches = trials.filter(t => choices.some(p => p.id === t.id) && (!rowGrace || t.grace === rowGrace));
+      const upgraded = matches.filter(t => t.id !== "seed");
       // Prefer upgraded shifted origins over a direct R5 compatibility preview, without collapsing finish vs transfer.
-      fillChoices = hits.length && chosen.length && (chosen.every(t => t.start) || chosen.length === 1) ? chosen : [];
+      fillChoices = hits.length ? (upgraded.length ? upgraded : matches) : [];
       $("prefill").disabled = !fillChoices.length || !!$("inferNext").childElementCount;
     }
     const fixedNames = [...new Set(visible.map(p => p.fixed))];
@@ -1446,7 +1445,7 @@ function showOrigins() {
         if (GRACE_NAMES.has(name) && hasGrace) continue;
         if (name === PLACEHOLDER_NAME && hasPh) continue;
         field.value = name;
-        if (correction && fillChoices.every(p => p.start) && !GRACE_NAMES.has(name) && name !== PLACEHOLDER_NAME) {
+        if (correction && !GRACE_NAMES.has(name) && name !== PLACEHOLDER_NAME) {
           const vals = fillChoices.map(p => {
             const slot = p.fill ? p.start.slots[i] : p.base.slots[i];
             return slot ? Nioh3.formatValue(e.effects[slot.effect_id].value_format, slot.value) : "";
@@ -1500,7 +1499,7 @@ function addObservation() {
   if (slots.some(s => s.kind === "placeholder") && !base.slots.some(x => x.is_placeholder)) {
     const correction = fixedCorrection();
     const shifted = correction?.name && Nioh3.fixedTrials(engine, inferBase, correction, fixedStarts || undefined)
-      .find(t => t.start && t.base.slots.some(x => x.is_placeholder));
+      .find(t => t.base.slots.some(x => x.is_placeholder));
     if (shifted) base = shifted.base;
   }
   let rarity = base.rarity;

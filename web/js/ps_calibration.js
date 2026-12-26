@@ -185,22 +185,8 @@
   }
 
   function fixedTrials(e, loaded, correction = null, shifted = origins(e, loaded, true)) {
-    if (!correction) return shifted;
-    const trials = shifted.filter(p => fixedMatches(e, p, correction));
-    if (trials.some(p => p.id === "seed")) return trials;
-    // Legacy forced promotion samples are preview hints only.
-    const s = ScrollState.from_dict(loaded);
-    for (const forcePromotion of e.item(s.item_id).playthrough >= 3 ? [false,true] : [false]) {
-      const state = e.stage_generate(s.item_id, s.seed, s.rarity, s.level, s.revision,
-        s.calamity_extra, s.slots.some(x => x.is_placeholder) ? "yes" : "no", {forcePromotion});
-      const fixed = e.effects[state.slots[0].effect_id].name;
-      if (fixed !== correction.name ||
-          !Nioh3.parseValue(correction.value, [fixedOption(e, {base:state})]).length) continue;
-      const base = forcePromotion && state.slots.some(x => x.is_star) &&
-        !state.slots.some(x => x.is_placeholder) ? state : e.finalize_first_clear(state);
-      trials.push({id:"seed", fixed, base, draws:forcePromotion ? 7 : 0});
-    }
-    return trials;
+    // Only replay native origins, including their first clear. Unmatched corrections use inference.
+    return correction ? shifted.filter(p => fixedMatches(e, p, correction)) : shifted;
   }
 
   function forward(e, p, parsed, limit, rounds, specialRules, budget) {
@@ -281,13 +267,11 @@
     const trials = correction ? fixedTrials(e, body.base_state, correction) : [];
     const candidates = origins(e, body.base_state).map(p => {
       if (!correction) return p;
-      const same = trials.filter(t => t.id === p.id);
-      if (same.length !== 1) return {...p, start:null};
-      const t = same[0];
-      if (t.start && (body.grace && t.grace !== body.grace || rowGrace && !t.grace && p.grace))
+      const t = trials.find(t => t.id === p.id);
+      if (!t || (body.grace && t.grace !== body.grace) || (rowGrace && !t.grace && p.grace))
         return {...p, start:null};
-      return {...p, defaultGrace:p.grace, shifted:!!t.start, legacy:t.draws != null,
-        base:t.base, start:t.start, fill:t.fill, grace:t.grace ?? p.grace};
+      return {...p, defaultGrace:p.grace, shifted:true,
+        base:t.base, start:t.start, fill:t.fill, grace:t.grace};
     }).filter(p =>
       (!body.origin || body.origin === "auto" || body.origin === p.id) &&
       (correction || !body.fixed || body.fixed === p.fixed) && (!body.grace || body.grace === p.grace));
@@ -344,7 +328,7 @@
       if (correction && matches.length && !p.start) break;
       try {
         const fixed = correction && correctedSlots(e, p, correction);
-        const sameMode = correction && !p.legacy && mode === "auto" ? "all" : mode;
+        const sameMode = correction && mode === "auto" ? "all" : mode;
         const parsed = Nioh3.parseRows(e, p.base, body.rows, p.id, !!body.flexible, sameMode, fixed);
         partial ||= !!parsed.locked.size;
         if (limit <= 5 && p.start && (!rowGrace || rowGrace === p.grace)) {
