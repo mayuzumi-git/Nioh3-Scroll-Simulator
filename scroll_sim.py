@@ -755,6 +755,8 @@ class ScrollEngine:
         revision: int = 2,
         calamity_extra: bool = False,
         masterpiece: str = "auto",
+        *,
+        preferred_grace_miss: bool = False,
     ) -> ScrollState:
         rev = 2 if revision == 0 else revision
         ng = playthrough_for_item(item_id)
@@ -768,6 +770,8 @@ class ScrollEngine:
         if rarity >= 4:
             gpool = self.grace_pool(item_id, rarity, mask)
             if gpool:
+                if preferred_grace_miss:
+                    rng.index(10000)
                 grace_id = draw_weighted(gpool, rng)
 
         start = 1 if grace_id is not None else 0

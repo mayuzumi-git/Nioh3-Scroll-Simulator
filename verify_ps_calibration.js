@@ -162,6 +162,10 @@ assert.ok(run(legacy,wrap,[{names:names(legacy)}],{origin:"seed",max_counter:655
 for (const item of [54563, 56706, 58884, 20845, 7810]) {
   for (const grade of [3, 4, 5]) for (let seed = 0; seed < 12; seed++) {
     const s = e.finalize_first_clear(e.stage_generate(item, seed, grade, 200, 2, true));
+    if (grade < 4 || !e.grace_pool(item,grade,Nioh3.grace_mask(item,s.seed)).length) {
+      const probe = e.stage_generate(item,seed,grade,200,2,true,"auto",{preferredGraceMiss:true});
+      assert.deepEqual(e.finalize_first_clear(probe),s);
+    }
     const paths = Nioh3.psOrigins(e, s.to_dict(e));
     assert.ok(paths.length);
     if (grade === 5 && !s.slots.some(x => x.is_grace))
@@ -502,17 +506,81 @@ for (const [seed,g,level,extra,ids,rolls] of [
   assert.deepEqual(result.matches[0].state.slots,actual.to_dict(e).slots);
 }
 
+// PC co-op inv#14. Only the drop is observed. Calibration offers are synthetic.
+{
+  const args = [0xd523,337013313,4,182,2,false];
+  const normal = e.finalize_first_clear(e.stage_generate(...args));
+  const draws = [], index = Nioh3.Stream.prototype.index;
+  let drop, stream;
+  try {
+    Nioh3.Stream.prototype.index = function(n) {
+      if (!this.draws && this.state === 68577857 && n === 10000) stream = this;
+      const result = index.call(this,n);
+      if (this === stream) draws.push([n,Nioh3.Stream.index_from_word(this.state >>> 16,10000)]);
+      return result;
+    };
+    drop = e.stage_generate(...args,"auto",{preferredGraceMiss:true});
+  } finally {
+    Nioh3.Stream.prototype.index = index;
+  }
+  assert.deepEqual(draws.slice(0,3),[[10000,8265],[21001,6207],[10000,1720]]);
+  assert.deepEqual(draws.slice(3,10).map(x=>x[0]),Array(7).fill(7));
+  assert.equal(draws.filter(([n])=>n===7).length,7);
+  assert.deepEqual(drop.to_dict(e).slots.map(x=>[x.name,x.roll]),[
+    ["合轴可继承稀有度",83],["通往畜生道的指引",88],["冲刺精力消耗降低",93],
+    ["强攻击伤害",89],["未完成的杰作",0]]);
+  const actual = e.finalize_first_clear(drop);
+  const result = run(normal,actual,[],{rows:flexRows(actual),max_counter:5,
+    fixed_override:{name:"合轴可继承稀有度",value:"蓝"}});
+  assert.deepEqual(result.matches.map(m=>[m.method,m.counter]),[["forward",0]]);
+  assert.deepEqual(result.matches[0].state.slots,actual.to_dict(e).slots);
+  // A same-name change at counter zero must survive a failed forward search.
+  const slots = actual.slots.slice();
+  slots[1] = Nioh3.SlotState.from_dict({...slots[1],roll:89});
+  const changed = actual.with({slots});
+  const input = flexRows(changed);
+  for (const x of offers(changed)) {
+    input[x.slot].cand_value = x.value;
+    input[x.slot].value = slots[x.slot].value;
+  }
+  const fallback = run(normal,changed,[],{origin:"seed",rows:input,max_counter:0,
+    fixed_override:{name:"合轴可继承稀有度"}});
+  assert.equal(fallback.matches[0].method,"reverse");
+  assert.deepEqual(fallback.matches[0].state.slots,changed.to_dict(e).slots);
+}
+
 // PS screenshot. Offers and hidden rolls are synthetic, not player observations.
 {
   const s = e.stage_generate(0xd523,826881080,5,190,2,true);
   const original = s.to_dict(e);
   const correction = {name:"一难的解除时间延长",value:"蓝 +13.7%"};
   assert.equal(original.slots[0].effect_id,0x1f63);
-  assert.deepEqual(Nioh3.fixedTrials(e,s,correction),[{draws:1,base:null}]);
-  const finish = Nioh3.psOrigins(e,s).find(p=>p.id==="finish");
+  assert.deepEqual(Nioh3.fixedTrials(e,s,correction).map(p=>p.id),["finish","seed"]);
+  assert.ok(!Nioh3.fixedTrials(e,s,{name:correction.name,value:"蓝"}).some(p=>p.start));
+  const [finish,transfer] = Nioh3.fixedTrials(e,s);
+  assert.deepEqual(finish.base.to_dict(e).slots.map(x=>[x.name,x.roll,x.value]),[
+    ["一难的解除时间延长",96,137],["通往修罗道的指引",93,0],["体力",95,504],
+    ["武之深奥",93,150],["智之深奥",96,150],["牛头天王的恩宠",0,0]]);
+  const first = skip(skip(finish.start));
+  assert.deepEqual(first.slots,finish.base.slots);
+  for (const [value,limit,method] of [[504,5,"forward"],[504,6,"reverse"],[509,5,"reverse"]]) {
+    const input = flexRows(first);
+    input[2].value = "+" + value;
+    const result = run(s,first,[],{rows:input,max_counter:limit,fixed_override:correction});
+    assert.deepEqual(result.matches.map(m=>[m.origin,m.method,m.counter]),[["finish",method,2]]);
+    assert.ok(result.confirmed_unique);
+    const expected = first.to_dict(e).slots;
+    expected[2].value = value;
+    assert.deepEqual(result.matches[0].state.slots,expected);
+  }
+  const t = transfer.start;
+  assert.equal(t.slots[4],transfer.fill);
+  const result = run(s,t,[],{rows:flexRows(t),max_counter:1,
+    fixed_override:{name:transfer.fixed,value:"蓝 +13.4%"}});
+  assert.deepEqual(result.matches.map(m=>[m.origin,m.method,m.counter]),[["transfer","forward",0]]);
   const finished = Nioh3.parseValue(correction.value,Nioh3.fixedOptions(e,finish,correction.name));
   assert.deepEqual([...new Set(finished.flatMap(o=>o.candidates.map(c=>c.roll)))],[96]);
-  const noStar = e.stage_generate(0xd523,826881080,5,190,2,true,"no",0);
+  const noStar = e.stage_generate(0xd523,826881080,5,190,2,true,"no",{forcePromotion:false});
   assert.ok(Nioh3.fixedTrials(e,s,{name:noStar.to_dict(e).slots[0].name}).some(t=>t.draws===0));
   for (const roll of [95,96]) {
     const pairs = [[0x774f,roll],[0xcf2b,94],[0xe618,95],[0xdff0,95],[0xf9be,96],[0xc731,91]];

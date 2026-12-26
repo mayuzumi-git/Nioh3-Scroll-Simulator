@@ -1218,7 +1218,7 @@ $("inferModal").addEventListener("scroll", closeNames);
 $("inferModal").addEventListener("close", closeNames);
 window.addEventListener("resize", closeNames);
 let psMode = false;
-let paths = [];
+let paths = [], fixedStarts;
 let configDirty = false;
 function setPlatform(ps) {
   psMode = ps;
@@ -1316,7 +1316,7 @@ function refreshValues(visible) {
     retry.hidden = $("inferMode").value !== "manual" || !normal ||
       !initial.some(x => x && e.effects[x.effect_id].name === name);
     const input = row.querySelector('[name="value"]');
-    const key = JSON.stringify([name, g, inferBase.level, pos, visible.map(p => p.id)]);
+    const key = JSON.stringify([name, g, inferBase.level, pos, !!fixedCorrection(), visible.map((p,j) => [p.id,initial[j]?.effect_id,initial[j]?.value])]);
     if (input.dataset.cache === key) continue;
     input.dataset.cache = key;
     retry.querySelector("input").checked = false;
@@ -1327,6 +1327,12 @@ function refreshValues(visible) {
     for (const p of visible) for (const reveal of [true,false])
       for (const x of e.candidates(p.base,reveal,g,special ? [false,true] : null)) ids.add(x.id);
     const opts = input.optionsList = normal && name ? e.valueOptions(name,g,inferBase.level,extra,special,ids,initial[transfer]) : [];
+    // A successful R5 finish can retain the exact R4 value.
+    if (g === 5 && normal && name) visible.forEach((p,j) => {
+      const x = initial[j], eff = x && e.effects[x.effect_id];
+      if (p.id === "finish" && eff?.name === name && !opts.some(o => o.raw_value === x.value && o.color_grade === eff.color_grade))
+        opts.push({color_grade:eff.color_grade,raw_value:x.value,display_value:Nioh3.formatValue(eff.value_format,x.value)});
+    });
     const numeric = opts.some(o => o.display_value);
     input.disabled = !numeric && new Set(opts.map(o => o.color_grade)).size < 2;
     input.closest("label").style.display = input.disabled ? "none" : "";
@@ -1343,9 +1349,15 @@ function fixedCorrection() {
 
 function showOrigins() {
   const correction = fixedCorrection();
+  const e = Nioh3.engine;
+  if (correction) fixedStarts ??= Nioh3.fixedTrials(e,inferBase);
+  const trials = correction?.name ? Nioh3.fixedTrials(e,inferBase,correction,fixedStarts) : [];
   const baseChoices = paths.filter(p =>
     ($("inferOrigin").value === "auto" || p.id === $("inferOrigin").value) &&
-    (correction || !$("inferFixed").value || p.fixed === $("inferFixed").value));
+    (correction || !$("inferFixed").value || p.fixed === $("inferFixed").value)).map(p => {
+      const trial = trials.find(t => t.start && t.id === p.id);
+      return trial ? {...p, ...trial, note:p.note} : p;
+    });
   const rowGrace = enteredGraceFromRows();
   const graceMatched = rowGrace ? baseChoices.filter(p => p.grace === rowGrace) : [];
   const choices = graceMatched.length ? graceMatched : baseChoices;
@@ -1377,20 +1389,39 @@ function showOrigins() {
     fixedEl.hidden = !!correction;
     for (const el of row.querySelectorAll(".fixed-edit")) el.hidden = !correction;
     if (correction) {
-      const e = Nioh3.engine;
       $("fixedName").fixedNames = [...new Set(visible.flatMap(p =>
         Nioh3.fixedPool(e,p).map(x => x.name)))].sort((a,b) => a.localeCompare(b, "zh-CN"));
       const options = $("fixedValue").optionsList = visible.flatMap(p =>
         Nioh3.fixedOptions(e,p,correction.name));
       const hits = Nioh3.parseValue(correction.value, options);
       const rolls = new Set(hits.flatMap(o => o.candidates.map(c => c.roll)));
-      const seedPath = visible.find(p => p.id === "seed");
-      const trials = hits.length && seedPath ? Nioh3.fixedTrials(e,seedPath.base,correction) : [];
-      const hint = trials.length === 1 && trials[0].draws === 1 ? " · 单次抽取待验证" : "";
+      const buttons = new Map();
+      for (const p of fixedStarts) {
+        const original = paths.find(x => x.id === p.id);
+        if (!baseChoices.some(x => x.id === p.id)) continue;
+        const opt = Nioh3.fixedOption(e,p), old = Nioh3.fixedOption(e,original);
+        if (p.fixed === original.fixed && opt.display_value === old.display_value && opt.color_grade === old.color_grade) continue;
+        const value = [Nioh3.valueColors[opt.color_grade],opt.display_value].join(" ").trim();
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "small";
+        button.textContent = [p.fixed, p.fixed === original.fixed && opt.display_value === old.display_value ? value : opt.display_value].join(" ").trim();
+        button.onclick = () => {
+          closeNames();
+          $("fixedName").value = p.fixed;
+          $("fixedValue").value = value;
+          $("fixedValue").dispatchEvent(new Event("input",{bubbles:true}));
+        };
+        buttons.set(p.fixed + value,button);
+      }
+      $("fixedQuick").replaceChildren(...buttons.values());
       const count = rolls.size <= 3 ? "分位 " + [...rolls].sort((a,b) => a-b).join(" / ") : rolls.size + " 种分位";
-      $("fixedHint").textContent = rolls.size ? count + hint : "固定不可洗";
-      // Never fill other slots from the rejected preview or the tentative one-draw case.
-      fillChoices = trials.length === 1 && trials[0].base ? trials : [];
+      $("fixedHint").textContent = rolls.size ? count : "固定不可洗";
+      const matches = trials.filter(t => choices.some(p => p.id === t.id) && (!rowGrace || !t.start || t.grace === rowGrace));
+      const upgraded = matches.filter(t => t.start && t.id !== "seed");
+      const chosen = upgraded.length ? upgraded : matches;
+      // Prefer upgraded shifted origins over a direct R5 compatibility preview, without collapsing finish vs transfer.
+      fillChoices = hits.length && chosen.length && (chosen.every(t => t.start) || chosen.length === 1) ? chosen : [];
       $("prefill").disabled = !fillChoices.length || !!$("inferNext").childElementCount;
     }
     const fixedNames = [...new Set(visible.map(p => p.fixed))];
@@ -1398,7 +1429,6 @@ function showOrigins() {
     refreshValues(visible);
   }
   $("prefill").onclick = () => {
-    const e = Nioh3.engine;
     const rows = [...$("inferRows").children];
     let hasGrace = rows.slice(1).some(r => GRACE_NAMES.has(r.querySelector('[name="effect_name"]')?.value.trim()));
     let hasPh = rows.slice(1).some(r => r.querySelector('[name="effect_name"]')?.value.trim() === PLACEHOLDER_NAME);
@@ -1416,6 +1446,14 @@ function showOrigins() {
         if (GRACE_NAMES.has(name) && hasGrace) continue;
         if (name === PLACEHOLDER_NAME && hasPh) continue;
         field.value = name;
+        if (correction && fillChoices.every(p => p.start) && !GRACE_NAMES.has(name) && name !== PLACEHOLDER_NAME) {
+          const vals = fillChoices.map(p => {
+            const slot = p.fill ? p.start.slots[i] : p.base.slots[i];
+            return slot ? Nioh3.formatValue(e.effects[slot.effect_id].value_format, slot.value) : "";
+          });
+          const input = rows[i].querySelector('[name="value"]');
+          if (vals[0] && new Set(vals).size === 1 && !input.value) input.value = vals[0];
+        }
         if (GRACE_NAMES.has(name)) hasGrace = true;
         if (name === PLACEHOLDER_NAME) hasPh = true;
       }
@@ -1459,7 +1497,13 @@ function addObservation() {
   }
   const engine = Nioh3.engine;
   let base = Nioh3.ScrollState.from_dict(inferBase);
-  let rarity = inferBase.rarity;
+  if (slots.some(s => s.kind === "placeholder") && !base.slots.some(x => x.is_placeholder)) {
+    const correction = fixedCorrection();
+    const shifted = correction?.name && Nioh3.fixedTrials(engine, inferBase, correction, fixedStarts || undefined)
+      .find(t => t.start && t.base.slots.some(x => x.is_placeholder));
+    if (shifted) base = shifted.base;
+  }
+  let rarity = base.rarity;
   let unfinished = slots.some(s => s.kind === "placeholder") && engine.finishing_eligible(base);
   const paintCap = r => r === 5 ? 7 : r === 4 ? 6 : 4;
   let canPaint = !unfinished && rarity >= 4 && slots.length < paintCap(rarity);
@@ -1578,7 +1622,7 @@ function inferRow(slotIndex) {
         <input id="fixedName" name="fixed_name" data-label="实机固定词条" data-names placeholder="选择实机固定词条"></label>
       <label class="fixed-edit" hidden><span class="infer-label">数值 / 颜色（选填）</span>
         <input id="fixedValue" name="value" data-label="固定数值 / 颜色" data-names placeholder="数值 / 颜色（选填）"></label>
-      <div class="fixed-edit fixed-actions" hidden><span id="fixedHint" aria-live="polite"></span>
+      <div class="fixed-edit fixed-actions" hidden><span id="fixedQuick" class="fixed-actions"></span><span id="fixedHint" aria-live="polite"></span>
         <button type="button" class="small" id="resetFixed">恢复默认</button></div>`);
     setupNames(el);
     const toggle = manual => {
@@ -1626,6 +1670,7 @@ function openInference() {
     $("inferMeta").textContent = `${inferBase.item_name} · 种子 ${loadedSeed} · R${inferBase.rarity} Lv.${inferBase.level}`;
     const engine = Nioh3.engine;
     paths = Nioh3.psOrigins(engine, inferBase);
+    fixedStarts = null;
     $("inferOrigin").replaceChildren(new Option("自动核对可用来源", "auto"),
       ...paths.map(p => new Option(p.label, p.id)));
     const fixedNames = [...new Set(paths.map(p => p.fixed).filter(Boolean))];
@@ -1833,7 +1878,7 @@ async function initScroll() {
       placeholder.roll = pity;
       data = await api("/api/recalc", "POST", {state: data.state});
     }
-    inferBase = payload.stage_mode === "finalized" ? data.state : null;
+    inferBase = payload.stage_mode === "finalized" ? {...data.state, masterpiece:payload.masterpiece} : null;
     configDirty = false;
     inferCanPaint = data.prediction.painting.eligible;
     inferNote = "";

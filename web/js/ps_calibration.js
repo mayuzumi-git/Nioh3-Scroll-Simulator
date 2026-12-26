@@ -4,7 +4,7 @@
 
   // Origins are hypotheses about the first observation. Never run upgrade
   // attempts against the player's live counter to construct a seed template.
-  function origins(e, loaded) {
+  function origins(e, loaded, preferredGraceMiss = false) {
     const s = ScrollState.from_dict(loaded);
     const paths = [];
     function add(id, label, base, note) {
@@ -13,11 +13,13 @@
     }
     function previous(grade, masterpiece) {
       return e.finalize_first_clear(e.stage_generate(s.item_id, s.seed, grade, s.level,
-        s.revision, s.calamity_extra, masterpiece));
+        s.revision, s.calamity_extra, masterpiece, {preferredGraceMiss}));
     }
     const unfinished = s.slots.some(x => x.is_placeholder);
     const hasGrace = s.slots.some(x => x.is_grace);
-    if (!unfinished && hasGrace && (s.rarity === 4 || s.rarity === 5 && s.revision > 1)) {
+    const canShift = grade => !preferredGraceMiss || grade >= 4 &&
+      e.grace_pool(s.item_id, grade, Nioh3.grace_mask(s.item_id, s.seed)).length;
+    if (canShift(s.rarity - 1) && !unfinished && hasGrace && (s.rarity === 4 || s.rarity === 5 && s.revision > 1)) {
       const start = previous(s.rarity - 1, "yes");
       let before = start;
       // The successful ticket determines eligibility, not the player's
@@ -33,7 +35,7 @@
         before = after;
       }
     }
-    if (s.rarity === 4 && !unfinished && hasGrace) {
+    if (!preferredGraceMiss && s.rarity === 4 && !unfinished && hasGrace) {
       const old = previous(3, "no");
       const pool = e.grace_pool(s.item_id, 4, Nioh3.grace_mask(s.item_id, s.seed));
       if (old.slots.length === 4 && pool.length) {
@@ -44,7 +46,7 @@
         }), "保留原 4 槽的 R3 分位和数值，按种子补 R4 恩宠。");
       }
     }
-    if (s.rarity === 5 && s.revision > 1) {
+    if (s.rarity === 5 && s.revision > 1 && canShift(4)) {
       const old = previous(4, "no");
       if (old.slots.length === 5 && old.slots.at(-1).is_grace) {
         // Keep the predicted fill separate: an already painted R4 may differ.
@@ -53,12 +55,25 @@
         }), "保留前 4 槽的 R4 分位、数值和原恩宠，在恩宠前补第 5 槽。升阶后可再添画。已添画 R4 底卷仍待实机核对。");
         const path = paths.at(-1);
         path.fill = e.replace_slot(path.base, 5, 0, [], false);
+        if (preferredGraceMiss) {
+          const slots = path.base.slots.slice();
+          slots.splice(4, 0, path.fill);
+          path.start = path.base.with({slots});
+        }
       }
     }
     // Some early scroll types have no R5 Grace lottery. The direct
     // generator has six ordinary slots and cannot share a Grace layout.
     if (!hasGrace && paths.length) {
       paths[0].note += " 本类卷缺少 R5 恩宠池，仅核对保留 R4 恩宠的合轴假设。";
+      return paths;
+    }
+    if (preferredGraceMiss) {
+      if (canShift(s.rarity)) {
+        const initial = previous(s.rarity, loaded.masterpiece ?? (unfinished ? "yes" : "auto"));
+        add("seed", "", initial, "");
+        paths.at(-1).start = initial;
+      }
       return paths;
     }
     add("seed", s.rarity === 5 ? "直接按 R5 生成（兼容）" : "按载入的种子状态", s,
@@ -163,27 +178,38 @@
     return [...groups.values()];
   }
 
-  // These are preview hints only. Never discard other legal rolls sharing
-  // the displayed value, or claim a generation route based on slot 1 alone.
-  function fixedTrials(e, s, correction) {
-    const steps = e.item(s.item_id).playthrough >= 3 ? [0, 7, 1] : [0];
-    return steps.flatMap(draws => {
+  function fixedMatches(e, p, correction) {
+    if (p.fixed !== correction.name) return false;
+    const option = fixedOption(e, p);
+    // Some effects have no displayed number. Their name is the entire observation.
+    return (!option.display_value || /\d/.test(String(correction.value).normalize("NFKC"))) &&
+      !!Nioh3.parseValue(correction.value, [option]).length;
+  }
+
+  function fixedTrials(e, loaded, correction = null, shifted = origins(e, loaded, true)) {
+    if (!correction) return shifted;
+    const trials = shifted.filter(p => fixedMatches(e, p, correction));
+    if (trials.some(p => p.id === "seed")) return trials;
+    // Legacy forced promotion samples are preview hints only.
+    const s = ScrollState.from_dict(loaded);
+    for (const forcePromotion of e.item(s.item_id).playthrough >= 3 ? [false,true] : [false]) {
       const state = e.stage_generate(s.item_id, s.seed, s.rarity, s.level, s.revision,
-        s.calamity_extra, s.slots.some(x => x.is_placeholder) ? "yes" : "no", draws);
-      const first = state.slots[0];
-      if (e.effects[first.effect_id].name !== correction.name ||
-          !Nioh3.parseValue(correction.value, [fixedOption(e, {base:state})]).length) return [];
-      // A forced star was already present in both captured unrerolled
-      // scrolls. Do not apply the ordinary R4 reveal a second time.
-      const initial = draws === 7 && state.slots.some(x => x.is_star) &&
+        s.calamity_extra, s.slots.some(x => x.is_placeholder) ? "yes" : "no", {forcePromotion});
+      const fixed = e.effects[state.slots[0].effect_id].name;
+      if (fixed !== correction.name ||
+          !Nioh3.parseValue(correction.value, [fixedOption(e, {base:state})]).length) continue;
+      const base = forcePromotion && state.slots.some(x => x.is_star) &&
         !state.slots.some(x => x.is_placeholder) ? state : e.finalize_first_clear(state);
-      return [{draws, base: draws === 1 ? null : initial}];
-    });
+      trials.push({id:"seed", fixed, base, draws:forcePromotion ? 7 : 0});
+    }
+    return trials;
   }
 
   function forward(e, p, parsed, limit, rounds, specialRules, budget) {
     const {options, observed} = parsed;
-    const allowed = options.map(v => new Set(v.flat().map(x => x.effect_id * 256 + x.roll)));
+    // The same roll can display a different value after migration.
+    const keyOf = x => p.shifted ? x.effect_id + ":" + x.roll + ":" + x.value : x.effect_id * 256 + x.roll;
+    const allowed = options.map(v => new Set(v.flat().map(keyOf)));
     const matches = new Map(), seen = new Set(), history = [], historyRules = [];
     function visit(s) {
       if (--budget < 0) return false;
@@ -192,7 +218,7 @@
       if (seen.has(key)) return true;
       seen.add(key);
       const possible = s.rarity === p.base.rarity && s.slots.length === options.length &&
-        s.slots.every((x, i) => allowed[i].has(x.effect_id * 256 + x.roll));
+        s.slots.every((x, i) => allowed[i].has(keyOf(x)));
       if (!possible && s.counter === limit) return true;
       // Earlier unobserved rounds can use either rule, but an observation
       // must match one complete set of offers under the selected rule.
@@ -253,11 +279,21 @@
     const matches = [], warnings = [];
     const correction = body.fixed_override;
     if (correction && !correction.name?.trim()) throw Error("槽位 1 请选择实机固定词条。");
-    const candidates = origins(e, body.base_state).filter(p =>
+    const rowGrace = !body.grace ? enteredGrace(e, body.rows) : "";
+    const trials = correction ? fixedTrials(e, body.base_state, correction) : [];
+    const candidates = origins(e, body.base_state).map(p => {
+      if (!correction) return p;
+      const same = trials.filter(t => t.id === p.id);
+      if (same.length !== 1) return {...p, start:null};
+      const t = same[0];
+      if (t.start && (body.grace && t.grace !== body.grace || rowGrace && !t.grace && p.grace))
+        return {...p, start:null};
+      return {...p, defaultGrace:p.grace, shifted:!!t.start, legacy:t.draws != null,
+        base:t.base, start:t.start, fill:t.fill, grace:t.grace ?? p.grace};
+    }).filter(p =>
       (!body.origin || body.origin === "auto" || body.origin === p.id) &&
       (correction || !body.fixed || body.fixed === p.fixed) && (!body.grace || body.grace === p.grace));
     if (!candidates.length) throw Error("固定词条和恩宠与所选来源不符，请核对种子、层数和稀有度。");
-    const rowGrace = !body.grace ? enteredGrace(e, body.rows) : "";
     let paths = candidates;
     if (rowGrace) {
       const matched = candidates.filter(p => p.grace === rowGrace);
@@ -265,7 +301,7 @@
         paths = matched;
       } else {
         const expected = [...new Set(candidates.map(p => p.grace).filter(Boolean))];
-        if (expected.length)
+        if (expected.length && !candidates.some(p => p.defaultGrace === rowGrace))
           warnings.push("实机恩宠「" + rowGrace + "」与种子默认推算（" + expected.join(" / ") + "）不一致，已按实机恩宠核对。");
       }
     }
@@ -304,20 +340,18 @@
       errors.push(err);
       warnings.push(p.label + " 未完成核对，" + err.message);
     }
+    // Try complete corrected origins before parsing unrelated fallback layouts.
+    if (correction) paths.sort((a,b) => Number(!!b.start) - Number(!!a.start));
     for (const p of paths) {
+      if (correction && matches.length && !p.start) break;
       try {
         const fixed = correction && correctedSlots(e, p, correction);
-        let sameMode = mode;
-        if (correction) {
-          const trials = p.id === "seed" ? fixedTrials(e, p.base, correction) : [];
-          if (trials.length === 1 && trials[0].base) p.base = trials[0].base;
-          else if (mode === "auto") sameMode = "all";
-        }
+        const sameMode = correction && !p.legacy && mode === "auto" ? "all" : mode;
         const parsed = Nioh3.parseRows(e, p.base, body.rows, p.id, !!body.flexible, sameMode, fixed);
         partial ||= !!parsed.locked.size;
-        if (!correction && limit <= 5 && p.start && (!rowGrace || rowGrace === p.grace)) {
+        if (limit <= 5 && p.start && (!rowGrace || rowGrace === p.grace)) {
           const hits = forward(e, p, parsed, limit, rounds, body.special_rules ?? true, 100000);
-          if (hits) {
+          if (hits && (!correction || hits.length)) {
             record(p, hits, "forward");
             continue;
           }
@@ -325,6 +359,7 @@
         reverse.push({origin:p.id, rounds, special_rules:body.special_rules, parsed, p, corrected:!!correction, budget:{work:40000000, checks:30000}});
       } catch (err) { failed(p, err); }
     }
+    if (correction && matches.length) reverse.length = 0;
     const layers = Math.max(0, ...reverse.map(x => x.parsed.optional.size));
     for (let layer = 0; layer <= layers && reverse.length; layer++) {
       searchedLayer = layer;

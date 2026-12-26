@@ -437,13 +437,15 @@
       const [key, cat, val] = this.normalize_slot(id, roll, value_level(g, level));
       return new SlotState(key, id, val, roll, cat | (index === 0 ? 64 : 0), extra | this.rows[id].starBit, slot_flag);
     }
-    stage_generate(item_id, raw, g, level, revision = 2, calamity_extra = false, masterpiece = "auto", promotionDraws = null) {
+    stage_generate(item_id, raw, g, level, revision = 2, calamity_extra = false, masterpiece = "auto", {preferredGraceMiss = false, forcePromotion = null} = {}) {
       revision = revision || 2;
       const ng = this.item(item_id).playthrough,
         seed = assembly_seed(item_id, raw, calamity_extra),
         [mode, terrain] = this.mode_terrain(revision, ng, seed);
       const rng = new Stream(seed & MASK),
         graces = g >= 4 ? this.grace_pool(item_id, g, grace_mask(item_id, seed)) : [];
+      // 0x202108 consumes the preferred ticket before the ordinary Grace lottery.
+      if (graces.length && preferredGraceMiss) rng.index(10000);
       const grace = graces.length ? draw_weighted(graces, rng) : null,
         start = Number(grace !== null);
       const {
@@ -454,10 +456,7 @@
         stars = new Set();
       let promo = 0;
       for (let i = 0; i < trials; i++) if (rng.index(10000) < int(f(chance * 100))) promo++;
-      // Explicit replay variants are used only by PS calibration. A single
-      // extra draw probes slot 1, without assuming which slot gets a star.
-      if (promotionDraws === 1) rng.high_word();
-      if (promotionDraws != null) promo = Number(promotionDraws === 7);
+      if (forcePromotion != null) promo = Number(forcePromotion);
       if (promo && ng >= 3) {
         const order = [0, 1, 2, 3, 4, 5, 6];
         for (let i = 0; i < 7; i++) {
