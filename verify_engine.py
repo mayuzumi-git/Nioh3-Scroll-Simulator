@@ -327,6 +327,50 @@ def generator_record():
     return raw
 
 
+def residual_record():
+    # PC3 feedback 627 (Master-Bayesian/Nioh3-Scroll-Generator, scroll_completion.rs).
+    # Rebuild only the fields needed for stale groups and the trailing zero-prefix Grace.
+    raw = bytearray(232)
+    struct.pack_into("<H4xH7xB", raw, 0, 0xE604, 180, 1)
+    struct.pack_into("<I4xI", raw, 0x18, 0x0F800080, 256886767)
+    raw[0x30:0x34] = bytes((4, 4, 0, 3))
+    for i, entry in enumerate([
+        (0xECC5, 0xB613, 150, 87, 77, 4), (0x3711, 0xDFF0, 150, 87, 13, 4),
+        (0x4C80, 0x4647, 18, 100, 3, 0), (0xBE5B, 0xEA53, 15, 100, 17, 0),
+        (0xA953, 0x3E7A, 80, 100, 23, 0), (0, 0xCE68, 0, 0, 12, 2),
+        (0, 0xFFFFFFFF, 0, 0, 0, 0),
+    ]):
+        struct.pack_into("<H2xIiBBB", raw, 0x34 + i * 24, *entry)
+    return raw
+
+
+def test_residual_slots(engine):
+    raw = residual_record()
+    state = engine.parse_record_bytes(raw)
+    assert len(state.slots) == 5 and engine.painting_eligible(state)
+    assert [s.group_key for s in state.slots[2:]] == [0xB6A5, 0xECC1, 0xD405]
+    assert state.residual_slots[0].effect_id == 0xCE68
+    assert ScrollState.from_dict(state.to_dict(engine)) == state
+    offers, ok, _, _, paths = engine.predict_round_fast(state)
+    assert not ok and all(s.residual_slots == state.residual_slots for _, s, _ in paths)
+    assert [i for i, _ in offers] == [1, 2, 3, 4] and offers[0][1].effect_id == 0x512D
+    for _, after, added in engine.predict_round_fast(replace(state, pity=5))[-1]:
+        assert len(after.slots) == 6 and after.slots[5] == added and not after.residual_slots
+        assert all(s.effect_id != 0xCE68 for s in after.slots)
+
+    raw[0x34 + 5 * 24 + 12] = 50
+    changed = engine.parse_record_bytes(raw)
+    assert changed.slots == state.slots and changed.dedup_key() != state.dedup_key()
+    assert engine.predict_round_fast(changed)[0][0][1].effect_id == 0x47BC
+    assert infer_counter(engine, changed, observed_rows(engine, changed, changed, False), 0)["matches"]
+    raw[196:220] = raw[172:196]
+    double = engine.parse_record_bytes(raw)
+    after = engine.predict_round_fast(replace(double, pity=5))[-1][0][1]
+    assert len(after.slots) == 7 and after.slots[-1].group_key == 0xA953
+    assert not after.residual_slots
+    print("Residual slots passed: stale groups, seed, inference, painting and refresh")
+
+
 def test_guides(engine, catalog):
     base = guide_fixture(engine)
     assert base.mode == 87 and engine.weight_slot(base.item_id, base.mode, True) == 62
@@ -362,24 +406,34 @@ def test_guides(engine, catalog):
     for counter, expected in ((24, 0xB748), (25, 0x3A8E)):
         offer = engine.replace_slot(generated, 1, counter, [], True)
         assert (offer.effect_id, offer.roll, offer.slot_flag) == (expected, 92, 0)
-    struct.pack_into("<I", raw, 0x34 + 24 + 20, 0x80000000)
-    flagged = engine.parse_record_bytes(raw)
-    assert flagged.slots[1].is_special_slot
-    assert engine.replace_slot(flagged, 1, 25, [], True).slot_flag == 0x80000000
+    for flag in (0, 1, 2, 3, 0x80000000, 0x80000001):
+        struct.pack_into("<I", raw, 0x60, flag)
+        flagged = engine.parse_record_bytes(raw)
+        assert flagged.slots[1].is_special_slot == bool(flag & 1)
+        offer = engine.replace_slot(flagged, 1, 25, [], True)
+        assert offer.effect_id == (0x5A80 if flag & 1 else 0x3A8E)
+        assert offer.slot_flag == flag
     assert infer_counter(engine, legacy, observed_rows(engine, legacy, legacy), 0)["matches"]
 
     first = engine.stage_generate(CALAMITY, 314001683, 4, 185)
     assert [s.slot_flag for s in first.slots] == [0, 1, 0, 0, 0]
     assert first.slots[1].effect_id == 0xBA1C
-    ordinary = engine.replace_slot(first, 1, 0, [], True, allow_special=False)
-    assert ordinary.is_star and engine.finalize_first_clear(first).slots[1] == ordinary
-    assert ordinary.is_special_slot and not engine.gd.effects_by_id[ordinary.effect_id].is_special
+    # Ordinary R4 first-clear preserves the guide slot (slot_flag & 1) and never overwrites it with an ordinary star.
+    revealed_first = engine.finalize_first_clear(first)
+    assert revealed_first.slots[1] == first.slots[1] and revealed_first.slots[1].is_special_slot
+    assert engine.gd.effects_by_id[revealed_first.slots[1].effect_id].is_special
     old_first = replace(first, slots=tuple(replace(s, slot_flag=0) for s in first.slots))
-    assert engine.replace_slot(old_first, 1, 0, [], True) == replace(ordinary, slot_flag=0)
-    # Independent generated fixture for the Human Realm -> Ultimate Heart transition.
+    assert engine.replace_slot(old_first, 1, 0, [], True).is_star
+    # Ordinary R4 first-clear keeps Calamity slot 2 as guide and promotes slot 4 instead.
     heart = engine.stage_generate(CALAMITY, 268435641, 4, 185)
     assert heart.slots[1].effect_id == 0xBA1C
-    assert engine.finalize_first_clear(heart).slots[1].effect_id == 0xA146
+    revealed_heart = engine.finalize_first_clear(heart)
+    assert revealed_heart.slots[1].effect_id == 0xBA1C and revealed_heart.slots[3].effect_id == 0x23E8
+    # Ordinary R4 first-clear skips replacing a slot that already has a star (0x24FF4CC: eff_flags & 6 == 0).
+    star_skip = engine.stage_generate(CALAMITY, 73, 4, 185, 2, False, masterpiece="no")
+    assert star_skip.slots[3].effect_id == 0xDAC2 and star_skip.slots[3].is_star
+    assert dict(engine._alternatives(star_skip, 0, False))[3].is_star
+    assert engine.finalize_first_clear(star_skip).slots[3].effect_id == 0xDAC2
 
     targets = {c["name"]: TargetSpec(c["name"], frozenset(c["effect_ids"])) for c in catalog}
     human = targets["通往人道的指引"]
@@ -559,6 +613,7 @@ def main():
     catalog = test_scanner_and_planner(engine)
     test_http_server(engine, catalog)
     test_guides(engine, catalog)
+    test_residual_slots(engine)
     test_inference(engine)
     test_value_tiers(engine, catalog)
     test_maximize_and_painting(engine, catalog)

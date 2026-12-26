@@ -129,7 +129,7 @@
       return new SlotState(+s.group_key, +s.effect_id, +s.value, +s.roll, +s.cat_flags, +s.eff_flags, Number(s.slot_flag ?? 0));
     }
     get is_special_slot() {
-      return this.slot_flag !== 0;
+      return !!(this.slot_flag & 1);
     }
     get is_locked() {
       return !!(this.cat_flags & 64);
@@ -183,6 +183,7 @@
     constructor(data) {
       Object.assign(this, {
         terrain: 0,
+        residual_slots: [],
         calamity_extra: false
       }, data);
     }
@@ -192,11 +193,18 @@
     static from_dict(data) {
       const state = new ScrollState({
         slots: data.slots.map(SlotState.from_dict),
+        residual_slots: (data.residual_slots ?? []).map(SlotState.from_dict),
         calamity_extra: !!data.calamity_extra,
         terrain: +(data.terrain ?? 0)
       });
       for (const k of "item_id seed rarity level revision mode counter pity attempts flags".split(" ")) state[k] = Number(data[k]);
       return state;
+    }
+    physicalSlot(index) {
+      return this.slots[index] ?? this.residual_slots[index - this.slots.length];
+    }
+    weightedSum() {
+      return (slotSum(this.slots) + slotSum(this.residual_slots)) >>> 0;
     }
     dedup_key() {
       let k = this.counter + "," + this.rarity + "," + this.pity + "," + (this.flags & 0x30000000);
@@ -204,6 +212,7 @@
         const s = this.slots[i];
         k += "," + s.effect_id + "," + s.roll + "," + (s.cat_flags & 127) + "," + s.eff_flags + "," + s.slot_flag;
       }
+      if (this.residual_slots.length) k += "|" + JSON.stringify(this.residual_slots);
       return k;
     }
     to_dict(e) {
@@ -517,7 +526,7 @@
         terrain
       });
     }
-    _replacement_pool(s, target, prior, reveal, g, allow_special = true) {
+    _replacement_pool(s, target, prior, reveal, g) {
       const caps = this.caps[g],
         used = this._used,
         slots = s.slots,
@@ -537,9 +546,10 @@
         if (c) { lo |= c[0]; hi |= c[1]; }
         if (!(slot.eff_flags & 3)) used[slot.category]++;
       }
-      const old = slots[target]?.effect_id,
+      const original = s.physicalSlot(target),
+        old = original?.effect_id,
         pool = [],
-        req = allow_special && slots[target]?.is_special_slot ? [false, true] : null,
+        req = original?.is_special_slot ? [false, true] : null,
         cands = this.candidates(s, reveal, g, req);
       outer: for (let j = 0; j < cands.length; j++) {
         const c = cands[j],
@@ -556,22 +566,22 @@
       }
       return [draw, pool];
     }
-    replace_slot(s, target, counter, prior, reveal, g = s.rarity, allow_special = true, weighted = null) {
-      const [, rng] = reroll_seed(s.seed, g, target, counter, [], weighted ?? slotSum(s.slots));
-      const [category, pool] = this._replacement_pool(s, target, prior, reveal, g, allow_special);
+    replace_slot(s, target, counter, prior, reveal, g = s.rarity, weighted = null) {
+      const [, rng] = reroll_seed(s.seed, g, target, counter, [], weighted ?? s.weightedSum());
+      const [category, pool] = this._replacement_pool(s, target, prior, reveal, g);
       if (category) rng.high_word();
-      return this._make_slot(draw_weighted(pool, rng), this.roll(g, rng), g, s.level, target, 0, s.slots[target]?.slot_flag ?? 0);
+      const flag = s.physicalSlot(target)?.slot_flag ?? 0;
+      return this._make_slot(draw_weighted(pool, rng), this.roll(g, rng), g, s.level, target, 0, target < s.slots.length ? flag : flag & 1);
     }
     _alternatives(s, counter, first, reveal = true) {
-      const masterpiece = first && s.slots.some(x => x.is_placeholder),
-        weighted = slotSum(s.slots),
+      const weighted = s.weightedSum(),
         prior = [],
         offers = [];
       for (let i = 0; i < s.slots.length; i++) {
         const x = s.slots[i];
         if (x.is_locked || x.is_grace || x.is_placeholder) continue;
-        const cand = this.replace_slot(s, i, counter, prior, reveal, s.rarity, !first || masterpiece, weighted);
-        if (first && cand.is_star && !(masterpiece && x.is_star)) return [[i, cand]];
+        const cand = this.replace_slot(s, i, counter, prior, reveal, s.rarity, weighted);
+        if (first && cand.is_star && !x.is_star) return [[i, cand]];
         offers.push([i, cand]);
         prior.push(cand.group_key);
       }
@@ -588,9 +598,21 @@
         const at = slots.findIndex(x => x.is_placeholder);
         slots.splice(at < 0 ? slots.length : at, 0, added);
       }
-      return s.with({
-        slots
-      });
+      return s.with({slots, residual_slots: s.residual_slots.slice(slots.length - s.slots.length)});
+    }
+    applyPainting(s) {
+      const slots = s.slots.slice(), n = slots.length;
+      const added = this.replace_slot(s, n, s.counter, [], false);
+      slots.splice(insertAt(slots), 0, added);
+      // Painting overwrites the first empty slot and refreshes later valid prefixes.
+      for (let j = 1; j < s.residual_slots.length; j++) {
+        const x = s.residual_slots[j];
+        if (!x.effect_id || x.effect_id === 0xffffffff) continue;
+        const eff = this.effects[x.effect_id];
+        if (n + j !== slots.length || !eff) throw Error(`添画后槽位 ${n + j + 1} 的残留词条无效`);
+        slots.push(SlotState.from_dict({...x, group_key: eff.group_key}));
+      }
+      return [s.with({slots, flags: (s.flags | 0x20000000) >>> 0, residual_slots: []}), added];
     }
     finishing_eligible(s) {
       return !(s.flags & 0x10000000) && s.slots.some(x => x.is_placeholder);
@@ -728,13 +750,12 @@
           const [state, info] = this.apply_finishing_touches(next);
           return [choice, state, null, info];
         }
-        let added = null;
         if (success) {
-          added = this.replace_slot(next, slots.length, counter, [], false);
-          slots.splice(insertAt(slots), 0, added);
-          next.flags = (s.flags | 0x20000000) >>> 0;
-        } else if (eligible) next.pity = Math.min(255, s.pity + 1);
-        return [choice, next, added];
+          const [painted, added] = this.applyPainting(next);
+          return [choice, painted, added];
+        }
+        if (eligible) next.pity = Math.min(255, s.pity + 1);
+        return [choice, next, null];
       });
       return [choices, success, draw, threshold, branches];
     }
@@ -792,17 +813,29 @@
       const item_id = u16(0),
         seed = u32(32),
         revision = raw[15] || 2,
+        residual_slots = [],
         slots = [];
       const [mode, terrain] = this.mode_terrain(revision, this.item(item_id).playthrough, seed);
       for (let i = 52; i < 220; i += 24) {
-        if (u32(i + 4) === 0xffffffff && !u16(i)) continue;
-        slots.push(new SlotState(u16(i), u32(i + 4), view.getInt32(i + 8, true), raw[i + 12], raw[i + 13], raw[i + 14], u32(i + 20)));
+        // A zero prefix hides the slot, but its ID and roll still affect the seed.
+        const prefix = u16(i), id = u32(i + 4);
+        const slot = new SlotState(this.effects[id]?.group_key ?? prefix, id, view.getInt32(i + 8, true),
+          raw[i + 12], raw[i + 13], raw[i + 14], u32(i + 20));
+        if (!prefix) residual_slots.push(slot);
+        else if (residual_slots.length) throw Error(`槽位 ${(i - 52) / 24 + 1} 前存在空槽`);
+        else slots.push(slot);
+      }
+      while (residual_slots.length) {
+        const last = residual_slots.at(-1);
+        if ((last.effect_id && last.effect_id !== 0xffffffff) || last.roll || last.slot_flag) break;
+        residual_slots.pop();
       }
       return new ScrollState({
         item_id,
         seed,
         revision,
         slots,
+        residual_slots,
         mode,
         terrain,
         level: u16(6),

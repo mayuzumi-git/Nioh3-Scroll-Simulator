@@ -17,7 +17,7 @@ from export_web_data import export, pack_js
 from planner import build_effect_catalog
 from scroll_sim import ScrollEngine, ScrollState, reroll_seed, preserve_attempt, mode_gate, grace_mask, seed_mask
 from server import create_app_handler
-from verify_engine import generator_record, guide_fixture, observed_rows
+from verify_engine import generator_record, guide_fixture, observed_rows, residual_record
 
 ROOT = Path(__file__).resolve().parent
 NODE = os.getenv("NODE") or shutil.which("node") or str(
@@ -170,7 +170,7 @@ def main():
         first = dict(item_id=0xD523, seed=314001683, rarity=4, level=185, revision=2)
         assert api("init", **first, stage_mode="stage_one")["state"]["slots"][1]["effect_id"] == 0xBA1C
         revealed = api("init", **first, stage_mode="finalized")["state"]["slots"][1]
-        assert revealed["star"] and not revealed["special"] and revealed["special_slot"]
+        assert revealed["effect_id"] == 0xBA1C and revealed["special"] and revealed["special_slot"] and not revealed["star"]
         old = engine.stage_generate(0xD523, 314001683, 4, 185).to_dict(engine)
         old["slots"][1]["slot_flag"] = 0
         ordinary = api("recalc", state=old)
@@ -178,7 +178,11 @@ def main():
         assert not ordinary["prediction"]["rerolls"][0]["special"]
         heart = dict(first, seed=268435641)
         assert api("init", **heart, stage_mode="stage_one")["state"]["slots"][1]["effect_id"] == 0xBA1C
-        assert api("init", **heart, stage_mode="finalized")["state"]["slots"][1]["effect_id"] == 0xA146
+        heart_fin = api("init", **heart, stage_mode="finalized")["state"]["slots"]
+        assert heart_fin[1]["effect_id"] == 0xBA1C and heart_fin[3]["effect_id"] == 0x23E8
+        star_skip = dict(first, seed=73, masterpiece="no")
+        assert api("init", **star_skip, stage_mode="stage_one")["state"]["slots"][3]["effect_id"] == 0xDAC2
+        assert api("init", **star_skip, stage_mode="finalized")["state"]["slots"][3]["effect_id"] == 0xDAC2
 
         # Green Life rolled on 3.00.02 keeps its saved value, even on the new tables.
         seed42 = engine.stage_generate(0xD523, 42, 5, 200, 2, True).to_dict(engine)
@@ -224,12 +228,26 @@ def main():
                    followup=old_follow)["matches"][0]["counter"] == 1
         assert not api("plan", state=legacy, targets=[by_name["通往人道的指引"]])["validation"]["ok"]
         raw = generator_record()
-        for flag, expected_id in ((0, 0x3A8E), (0x80000000, 0x5A80)):
+        for flag in (0, 1, 2, 3, 0x80000000, 0x80000001):
+            expected_id = 0x5A80 if flag & 1 else 0x3A8E
             raw[0x60:0x64] = flag.to_bytes(4, "little")
             record = api("init", record_hex=raw.hex())
             assert record["state"]["slots"][1]["slot_flag"] == flag
             offer = record["prediction"]["rerolls"][0]
             assert (offer["effect_id"], offer["roll"], offer["slot_flag"]) == (expected_id, 92, flag)
+        raw = residual_record()
+        for pity, roll in ((0, 0), (0, 50), (5, 50)):
+            raw[50], raw[184] = pity, roll
+            record = api("init", record_hex=raw.hex())
+            assert len(record["state"]["slots"]) == 5 and record["prediction"]["painting"]["eligible"]
+            result = api("step", state=record["state"], choice=None)
+            assert len(result["state"]["slots"]) == (6 if pity else 5)
+            if not pity:
+                base = engine.parse_record_bytes(raw)
+                assert api("infer_counter", base_state=record["state"], rows=observed_rows(engine, base, base, False),
+                           max_counter=0)["matches"]
+        raw[196:220] = raw[172:196]
+        assert len(api("init", record_hex=raw.hex())["prediction"]["branches"][0]["next_state"]["slots"]) == 7
         for locked in (False, True):
             api("scan", state=initial, max_depth=2, lock_slot2=locked)
             for maximize in (False, True):

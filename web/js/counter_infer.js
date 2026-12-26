@@ -327,6 +327,7 @@
           !x.is_grace && !x.is_placeholder && e.conflict(variant[0][0], x))) continue;
       const template = base.with({
         slots: variant.map(v => v[0]),
+        residual_slots: added ? [] : base.residual_slots,
         flags: (base.flags | (added ? 0x20000000 : 0)) >>> 0
       });
       const filters = offerFilters(e, template, observed, specialRules);
@@ -406,14 +407,9 @@
             if (e.finishing_eligible(state)) {
               [state] = e.apply_finishing_touches(state);
             } else if (painting) {
-              const slot = e.replace_slot(state, slots.length, state.counter, [], false);
+              const [painted, slot] = e.applyPainting(state);
               if (e.effects[slot.effect_id].name !== painting) continue;
-              const after = slots.slice();
-              after.splice(insertAt(slots), 0, slot);
-              state = state.with({
-                slots: after,
-                flags: (state.flags | 0x20000000) >>> 0
-              });
+              state = painted;
             }
             if (e._alternatives(state, state.counter, false, followup.special_rules ?? specialRules).some(([i, x]) => nextNames.has(i) && e.effects[x.effect_id].name !== nextNames.get(i))) continue;
           }
@@ -447,7 +443,7 @@
           result.ambiguous ||= result.variants > 1;
         }
       }
-      visit(0, 0, 0, 0);
+      visit(0, Nioh3.slotSum(template.residual_slots), 0, 0);
       budget.work = workLeft;
       budget.checks = checksLeft;
     }

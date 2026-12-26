@@ -1,6 +1,6 @@
 (() => {
   "use strict";
-  const {ScrollState, insertAt} = Nioh3;
+  const {ScrollState} = Nioh3;
 
   // Origins are hypotheses about the first observation. Never run upgrade
   // attempts against the player's live counter to construct a seed template.
@@ -102,11 +102,9 @@
         state = next;
       } else if (round.painting) {
         if (!e.painting_eligible(state)) throw Error(label + " 不能添画，请检查槽数和前面的记录。");
-        const slot = e.replace_slot(state, state.slots.length, state.counter, [], false);
+        const [painted, slot] = e.applyPainting(state);
         if (e.effects[slot.effect_id].name !== round.painting) return null;
-        const slots = state.slots.slice();
-        slots.splice(insertAt(slots), 0, slot);
-        state = state.with({slots, flags: (state.flags | 0x20000000) >>> 0});
+        state = painted;
       } else if (e.painting_eligible(state)) {
         // Initial painting pity is unknown. Only count observed failures.
         state = state.with({pity: Math.min(255, state.pity + 1)});
@@ -229,7 +227,7 @@
       })) {
         const state = replay(e, s, rounds);
         if (state) {
-          const sum = Nioh3.slotSum(s.slots);
+          const sum = s.weightedSum();
           if (!matches.has(s.counter)) matches.set(s.counter, {
             original_counter: s.counter, counter: state.counter, state: state.to_dict(e),
             history: history.slice(), history_rules: historyRules.slice(), variants: 0, sums: new Set(), ambiguous: false

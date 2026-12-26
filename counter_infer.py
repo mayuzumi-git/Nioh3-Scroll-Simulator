@@ -7,7 +7,7 @@ from itertools import product
 from math import prod
 from time import perf_counter
 
-from scroll_sim import _LCG_JUMPS, ScrollEngine, ScrollState, Stream, reroll_seed
+from scroll_sim import _LCG_JUMPS, _slots_weighted_sum, ScrollEngine, ScrollState, Stream, reroll_seed
 
 MASK = 0xFFFFFFFF
 MAX_CHECKS = 40_000_000
@@ -180,13 +180,10 @@ def _after_skip(engine, state, painting):
         return engine.apply_finishing_touches(state)[0]
     if not painting:
         return state
-    n = len(state.slots)
-    slot = engine.replace_slot(state, n, state.counter, [], False)
+    painted, slot = engine.apply_painting(state)
     if engine.gd.effects_by_id[slot.effect_id].name != painting:
         return None
-    at = next((i for i, s in enumerate(state.slots) if s.is_grace), n)
-    return replace(state, slots=state.slots[:at] + (slot,) + state.slots[at:],
-                   flags=state.flags | 0x20000000)
+    return painted
 
 
 def infer_counter(engine: ScrollEngine, base: ScrollState, rows, max_counter=100, followup=None, special_rules=True):
@@ -246,13 +243,14 @@ def infer_counter(engine: ScrollEngine, base: ScrollState, rows, max_counter=100
     # exclude different effects from the pool even for the same displayed name.
     for variant in product(*options):
         template = replace(base, slots=tuple(v[0] for v in variant),
+                           residual_slots=() if added else base.residual_slots,
                            flags=base.flags | (0x20000000 if added else 0))
         filters = _offer_filters(engine, template, observed, special_rules)
         if not filters:
             continue
         sums, collisions, alternatives = {}, {}, defaultdict(list)
         for slots in product(*variant):
-            key = sum(s.effect_id * min(s.roll, 100) for s in slots) & MASK
+            key = _slots_weighted_sum(slots + template.residual_slots)
             if key in sums:
                 if split:
                     alternatives[key].append(slots)

@@ -10,7 +10,7 @@ Faithfully mirrors:
 from __future__ import annotations
 
 import struct
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from archive_loader import EffectInfo, GameData
@@ -253,7 +253,7 @@ class SlotState:
 
     @property
     def is_special_slot(self) -> bool:
-        return self.slot_flag != 0
+        return bool(self.slot_flag & 1)
 
     @property
     def is_locked(self) -> bool:
@@ -333,6 +333,14 @@ class ScrollState:
     slots: Tuple[SlotState, ...]
     calamity_extra: bool = False
     terrain: int = 0
+    # Zero-prefix physical slots still contribute to the reroll seed until overwritten.
+    residual_slots: Tuple[SlotState, ...] = ()
+
+    def physical_slot(self, index: int) -> Optional[SlotState]:
+        if index < len(self.slots):
+            return self.slots[index]
+        offset = index - len(self.slots)
+        return self.residual_slots[offset] if offset < len(self.residual_slots) else None
 
     def dedup_key(self) -> Tuple[object, ...]:
         return (
@@ -340,6 +348,7 @@ class ScrollState:
             self.rarity,
             self.pity,
             self.flags & 0x30000000,
+            self.residual_slots,
             tuple((s.effect_id, s.roll, s.cat_flags & 0x7F, s.eff_flags, s.slot_flag) for s in self.slots),
         )
 
@@ -372,12 +381,13 @@ class ScrollState:
             "painting_done": bool(self.flags & (1 << 29)),
             "grace_mask": grace_mask(self.item_id, self.seed),
             "slots": [s.to_dict(i, engine) for i, s in enumerate(self.slots)],
+            "residual_slots": [asdict(s) for s in self.residual_slots],
         }
 
     @staticmethod
     def from_dict(data: Dict[str, object]) -> "ScrollState":
-        slots = tuple(
-            SlotState(
+        def read_slot(s):
+            return SlotState(
                 group_key=int(s["group_key"]),
                 effect_id=int(s["effect_id"]),
                 value=int(s["value"]),
@@ -386,8 +396,7 @@ class ScrollState:
                 eff_flags=int(s["eff_flags"]),
                 slot_flag=int(s.get("slot_flag", 0)),
             )
-            for s in data["slots"]
-        )
+        slots = tuple(map(read_slot, data["slots"]))
         return ScrollState(
             item_id=int(data["item_id"]),
             seed=int(data["seed"]),
@@ -402,6 +411,7 @@ class ScrollState:
             slots=slots,
             calamity_extra=bool(data.get("calamity_extra", False)),
             terrain=int(data.get("terrain", 0)),
+            residual_slots=tuple(map(read_slot, data.get("residual_slots", ()))),
         )
 
 
@@ -856,27 +866,28 @@ class ScrollEngine:
         prior_groups: Sequence[int],
         reveal: bool,
         grade_override: Optional[int] = None,
-        allow_special: bool = True,
         weighted: Optional[int] = None,
     ) -> SlotState:
         grade = grade_override if grade_override is not None else state.rarity
         slots = state.slots
         n = len(slots)
         if weighted is None:
-            weighted = _slots_weighted_sum(slots)
+            weighted = _slots_weighted_sum(slots + state.residual_slots)
         _, rng = reroll_seed(state.seed, grade, target, counter, weighted=weighted)
 
-        category_draw, pool = self._replacement_pool(state, target, prior_groups, reveal, grade, allow_special)
+        category_draw, pool = self._replacement_pool(state, target, prior_groups, reveal, grade)
         if category_draw:
             rng.high_word()
         eid = draw_weighted(pool, rng)
         rv = self.roll(grade, rng)
-        flag = slots[target].slot_flag if target < n else 0
+        original = state.physical_slot(target)
+        flag = original.slot_flag if original else 0
+        if target >= n:
+            flag &= 1
         return self._make_slot(eid, rv, grade, state.level, target, slot_flag=flag)
 
     def _replacement_pool(
         self, state: ScrollState, target: int, prior_groups: Sequence[int], reveal: bool, grade: int,
-        allow_special: bool = True,
     ) -> Tuple[bool, List[Tuple[int, int]]]:
         slots = state.slots
         n = len(slots)
@@ -902,8 +913,9 @@ class ScrollEngine:
         category_draw = target < n and any(used[cid] < cap for cid, cap in self._cat_draw_caps[grade])
 
         col = self.weight_slot(state.item_id, state.mode, reveal)
-        old_id = slots[target].effect_id if target < n else None
-        req = (False, True) if allow_special and target < n and slots[target].is_special_slot else None
+        original = state.physical_slot(target)
+        old_id = original.effect_id if original else None
+        req = (False, True) if original and original.is_special_slot else None
         cands = self._get_fast_tuples(state.item_id, grade, col, req)
         pool = [
             ticket
@@ -915,18 +927,16 @@ class ScrollEngine:
     def _alternatives(self, state: ScrollState, counter: int, first: bool, reveal: bool = True) -> List[Tuple[int, SlotState]]:
         prior_groups: List[int] = []
         out: List[Tuple[int, SlotState]] = []
-        weighted = _slots_weighted_sum(state.slots)
-        # Preserve the existing ordinary R4 reveal path. Masterpiece replays
-        # retain the guide pool and only replace a non-star original.
-        masterpiece = first and any(s.is_placeholder for s in state.slots)
-        allow_spec = not first or masterpiece
+        weighted = _slots_weighted_sum(state.slots + state.residual_slots)
+        # First-clear replays always obey slot_flag (guide pool) and skip
+        # replacing slots that already carry a star (0x24FF4CC: eff_flags & 6 == 0).
         for i, s in enumerate(state.slots):
             if s.is_locked or s.is_grace or s.is_placeholder:
                 continue
-            cand = self.replace_slot(state, i, counter, prior_groups, reveal, allow_special=allow_spec, weighted=weighted)
+            cand = self.replace_slot(state, i, counter, prior_groups, reveal, weighted=weighted)
             prior_groups.append(cand.group_key)
             out.append((i, cand))
-            if first and cand.is_star and not (masterpiece and s.is_star):
+            if first and cand.is_star and not s.is_star:
                 return [(i, cand)]
         return [] if first else out
 
@@ -947,7 +957,21 @@ class ScrollEngine:
             added = self.replace_slot(tmp, n, 0, prior, False)
             at = next((j for j, s in enumerate(slots) if s.is_placeholder), n)
             slots.insert(at, added)
-        return replace(state, slots=tuple(slots))
+        return replace(state, slots=tuple(slots), residual_slots=state.residual_slots[len(slots) - n:])
+
+    def apply_painting(self, state: ScrollState) -> Tuple[ScrollState, SlotState]:
+        n = len(state.slots)
+        added = self.replace_slot(state, n, state.counter, (), False)
+        at = next((i for i, s in enumerate(state.slots) if s.is_grace or s.is_placeholder), n)
+        slots = state.slots[:at] + (added,) + state.slots[at:]
+        # Painting overwrites the first empty slot and refreshes later valid prefixes.
+        for i, s in enumerate(state.residual_slots[1:], n + 1):
+            if s.effect_id in (0, EMPTY_EFFECT_ID):
+                continue
+            if i != len(slots) or s.effect_id not in self.gd.effects_by_id:
+                raise ValueError(f"添画后槽位 {i + 1} 的残留词条无效")
+            slots += (replace(s, group_key=self.gd.effects_by_id[s.effect_id].group_key),)
+        return replace(state, flags=state.flags | (1 << 29), slots=slots, residual_slots=()), added
 
     def finishing_eligible(self, state: ScrollState) -> bool:
         return not (state.flags & (1 << 28)) and any(s.is_placeholder for s in state.slots)
@@ -1097,15 +1121,13 @@ class ScrollEngine:
             next_state = ScrollState(
                 state.item_id, state.seed, state.rarity, state.level, state.revision, state.mode,
                 next_counter, new_pity, next_attempts, state.flags, slots, state.calamity_extra, state.terrain,
+                state.residual_slots,
             )
             added = None
             if has_ft:
                 next_state, _ = self.apply_finishing_touches(next_state)
             elif paint_ok:
-                added = self.replace_slot(next_state, len(slots), next_counter, (), False)
-                at = next((j for j, s in enumerate(slots) if s.is_grace or s.is_placeholder), len(slots))
-                next_state = replace(next_state, flags=state.flags | (1 << 29),
-                                     slots=slots[:at] + (added,) + slots[at:])
+                next_state, added = self.apply_painting(next_state)
             branches.append((choice_idx, next_state, added))
 
         return choices, paint_ok, draw, thresh, branches
@@ -1185,17 +1207,26 @@ class ScrollEngine:
         ng = playthrough_for_item(item_id)
         mode, terrain = self.mode_terrain(rev, ng, seed)
         slots: List[SlotState] = []
+        residual = []
         for i in range(7):
             off = 0x34 + i * 0x18
-            gkey = u16_at(raw, off)
+            prefix = u16_at(raw, off)
             eid = u32_at(raw, off + 4)
             val = i32_at(raw, off + 8)
             roll = raw[off + 12]
             cat_flags = raw[off + 13]
             eff_flags = raw[off + 14]
-            if eid == EMPTY_EFFECT_ID and gkey == 0:
+            # Occupancy comes from the prefix, exclusion groups from the effect table.
+            eff = self.gd.effects_by_id.get(eid)
+            slot = SlotState(eff.group_key if eff else prefix, eid, val, roll, cat_flags, eff_flags, u32_at(raw, off + 20))
+            if not prefix:
+                residual.append(slot)
                 continue
-            slots.append(SlotState(gkey, eid, val, roll, cat_flags, eff_flags, u32_at(raw, off + 20)))
+            if residual:
+                raise ValueError(f"槽位 {i + 1} 前存在空槽")
+            slots.append(slot)
+        while residual and residual[-1].effect_id in (0, EMPTY_EFFECT_ID) and not residual[-1].roll and not residual[-1].slot_flag:
+            residual.pop()
         return ScrollState(
             item_id=item_id,
             seed=seed,
@@ -1210,6 +1241,7 @@ class ScrollEngine:
             slots=tuple(slots),
             calamity_extra=bool(seed & (1 << 29)),
             terrain=terrain,
+            residual_slots=tuple(residual),
         )
 
     def parse_record_hex(self, hex_str: str) -> ScrollState:
